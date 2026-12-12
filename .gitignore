@@ -1,0 +1,21 @@
+# ESP-IDF build output and downloaded components
+build/
+managed_components/
+# Generated from sdkconfig.defaults (delete it to apply a change of the defaults)
+sdkconfig
+sdkconfig.old
+
+# Simulator
+sim/build/
+doormoji-sim.bin
+*.ppm
+
+# Vendor documents of the board (third-party copyright, 16 MB)
+Doc/
+
+# Editor and machine settings
+.vscode/
+.idea/
+.cache/
+*.swp
+.DS_Store
