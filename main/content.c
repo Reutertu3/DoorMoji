@@ -86,7 +86,7 @@ static void show_text(dm_text *t) {
     }
     memcpy(copy, t->text, t->text_len);
     copy[t->text_len] = 0;
-    lv_obj_set_style_bg_color(lv_screen_active(), color(t->bg), 0);
+    lv_obj_set_style_bg_color(root, color(t->bg), 0);
     lv_obj_set_style_text_font(label, font, 0);
     lv_obj_set_style_text_color(label, color(t->fg), 0);
     lv_label_set_long_mode(label, t->scroll ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_WRAP);
@@ -109,6 +109,9 @@ void content_init(void) {
     lv_obj_remove_style_all(root);
     lv_obj_set_size(root, DM_WIDTH, DM_HEIGHT);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    // The background is on root, not on the screen: a snapshot of root is the full picture (player.c).
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(root, lv_color_black(), 0);
     pixels = malloc((size_t)DM_WIDTH * DM_HEIGHT * 2);
     canvas = lv_canvas_create(root);
     if (pixels) lv_canvas_set_buffer(canvas, pixels, DM_WIDTH, DM_HEIGHT, LV_COLOR_FORMAT_RGB565);
@@ -135,6 +138,7 @@ void content_init(void) {
 }
 
 int content_apply(uint8_t type, const uint8_t *p, uint32_t len) {
+    if (len > DM_MAX_PAYLOAD) return DM_ERR_SIZE;
     if (type == DM_TEXT) {
         dm_text t;
         int r = dm_text_parse(p, len, &t);
@@ -152,7 +156,7 @@ int content_apply(uint8_t type, const uint8_t *p, uint32_t len) {
         const uint8_t *c = im.data + i * 3;
         pal[i] = lv_color_to_u16(lv_color_make(c[0], c[1], c[2]));
     }
-    lv_obj_set_style_bg_color(lv_screen_active(), color(im.bg), 0);
+    lv_obj_set_style_bg_color(root, color(im.bg), 0);
     lv_canvas_fill_bg(canvas, color(im.bg), LV_OPA_COVER);
     lv_obj_remove_flag(canvas, LV_OBJ_FLAG_HIDDEN);
     if (im.frames > 1) timer = lv_timer_create(next_frame, 100, NULL);
@@ -166,6 +170,12 @@ void content_sleep(bool off) {
     if (off) lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(root, LV_OBJ_FLAG_HIDDEN);
     if (timer) off ? lv_timer_pause(timer) : lv_timer_resume(timer);
+}
+
+lv_obj_t *content_root(void) { return root; }
+
+void content_pause(bool on) {
+    if (timer) on ? lv_timer_pause(timer) : lv_timer_resume(timer);
 }
 
 void content_notice(const char *text) {

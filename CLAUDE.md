@@ -14,14 +14,16 @@ Technical English).
 - Write all documentation in ASD-STE100 style.
 - Do not change the hardware values in `main/board.c` (pins, timings) without a reason from `Doc/` or a test on
   the board. The hardware does not change.
-- Keep `main/proto.c`, `main/content.c`, `main/menu.c`, `main/pin.c` and `main/web.c` free of ESP-IDF calls. The
-  simulator (`sim/`) compiles them on the computer. The platform supplies `dm_inflate` and the `menu_platform` and
-  `web_platform` functions.
+- Keep `main/proto.c`, `main/content.c`, `main/menu.c`, `main/pin.c`, `main/web.c`, `main/seq.c` and
+  `main/player.c` free of ESP-IDF calls. The simulator (`sim/`) compiles them on the computer. The platform supplies
+  `dm_inflate`, the `menu_platform` and `web_platform` functions and the `dm_seq_store` of the sequence.
 - Put the values that a user can change before the build into `main/config.h`.
 - A protocol change has four parts: `main/proto.c`, `src/proto.rs` of DoorMoji Studio, the tests of the two, and
   PROTOCOL.md. Do them in one change.
-- Add a test to `sim/test.c` for each parser, decoder, PIN or web API change, and to `sim/content_test.c` for each change to the
-  drawing of images.
+- The transitions in `main/seq.c` follow `sequence::transition` in `src/sequence.rs` of DoorMoji Studio. Change the
+  two together.
+- Add a test to `sim/test.c` for each parser, decoder, PIN, web API, sequence or transition change, and to
+  `sim/content_test.c` for each change to the drawing of images or to the player.
 - Put Bluetooth and Wi-Fi functions of the touch menu (pairing, removal of paired phones, PIN, Wi-Fi) only on the
   Settings page behind the PIN. A person at the door can touch the screen.
 - Each `/api/` route of `main/web.c` except `login` must have a valid session and the `X-DoorMoji` header. Add a

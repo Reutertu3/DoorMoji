@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "content.h"
+#include "player.h"
 #include "lvgl.h"
 #include "pin.h"
 #include "proto.h"
@@ -83,6 +84,7 @@ static void close_menu(void) {
 static void sleep_now(void) {
     close_menu();
     content_sleep(true);
+    player_sleep(true);
     plat->backlight(0);
     asleep = true, slept_at = lv_tick_get();
 }
@@ -90,6 +92,7 @@ static void sleep_now(void) {
 static void wake(void) {
     asleep = false;
     content_sleep(false);
+    player_sleep(false);
     plat->backlight(set.brightness);
 }
 
@@ -525,6 +528,36 @@ static void build_wifi(void) {
     lv_obj_add_flag(wifi_list, LV_OBJ_FLAG_SCROLLABLE);
 }
 
+// A WPA password can have each printable ASCII character: the letters pages and the symbols page have all of
+// them. Only the keys that are commands have the command colour.
+#define CMD(w) (LV_KEYBOARD_CTRL_BUTTON_FLAGS | (w))
+#define BOTTOM_ROW LV_SYMBOL_KEYBOARD, LV_SYMBOL_LEFT, " ", LV_SYMBOL_RIGHT, LV_SYMBOL_OK, ""
+#define BOTTOM_CTRL CMD(2), CMD(2), 6, CMD(2), CMD(2)
+static const char *const kb_lower[] = {
+    "1#", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", LV_SYMBOL_BACKSPACE, "\n",
+    "ABC", "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
+    "-", "_", "z", "x", "c", "v", "b", "n", "m", ".", ",", "@", "\n", BOTTOM_ROW};
+static const char *const kb_upper[] = {
+    "1#", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", LV_SYMBOL_BACKSPACE, "\n",
+    "abc", "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
+    "-", "_", "Z", "X", "C", "V", "B", "N", "M", ".", ",", "@", "\n", BOTTOM_ROW};
+static const lv_buttonmatrix_ctrl_t kb_letters_ctrl[] = {
+    CMD(6), 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, CMD(6),
+    CMD(8), 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    BOTTOM_CTRL};
+static const char *const kb_symbols[] = {
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
+    "abc", "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "\n",
+    "-", "_", "=", "+", "[", "]", "{", "}", "\\", "|", ";", "\n",
+    ":", "'", "\"", ",", ".", "<", ">", "/", "?", "`", "~", "\n", BOTTOM_ROW};
+static const lv_buttonmatrix_ctrl_t kb_symbols_ctrl[] = {
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, CMD(2),
+    CMD(2), 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    BOTTOM_CTRL};
+
 static void build_password(void) {
     page_pass = box(panel, 0, TOP, DM_WIDTH, DM_HEIGHT - TOP, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_hor(page_pass, 16, 0);
@@ -541,6 +574,10 @@ static void build_password(void) {
     lv_obj_set_style_bg_color(pass_area, lv_color_hex(0x0B0F13), 0);
     lv_obj_set_style_border_color(pass_area, lv_color_hex(0x8C8778), 0);
     lv_obj_t *kb = lv_keyboard_create(page_pass);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_LOWER, kb_lower, kb_letters_ctrl);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_TEXT_UPPER, kb_upper, kb_letters_ctrl);
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_SPECIAL, kb_symbols, kb_symbols_ctrl);
+    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_TEXT_LOWER);
     lv_keyboard_set_textarea(kb, pass_area);
     lv_obj_set_width(kb, LV_PCT(100));
     lv_obj_set_flex_grow(kb, 1);

@@ -39,6 +39,10 @@ from the vendor of the board.
 - Text uses the B612 Bold font at each size from 8 to 480 pixels. Long text can scroll in one line.
 - Pixel art, emotes, images and GIFs use one format: an indexed image with up to 256 colours and one or more
   frames. The display enlarges a small image by a whole number. Thus the pixels stay sharp.
+- A sequence is a list of up to 64 screens (text or image). Each screen has a hold time and a transition: Cut,
+  Fade, Slide, Flip clock, Flip disc, Dissolve or Blinds. The display plays the sequence in order or in a random
+  order. It keeps the sequence in flash and plays it again after power-on. New content from the phone, the web
+  page or a quick status stops the sequence.
 - Before a phone can send, it must pair. The display shows a 6-digit code. Type this code on the phone.
 - A new phone can pair only in two conditions:
   - No phone is paired yet.
@@ -56,7 +60,7 @@ Hold a finger on the screen for 1 second. The menu opens:
 | **Screen off now** | Switches off the backlight. Touch the screen to switch it on again. |
 | **Brightness** | The brightness of the backlight. The phone can also set it. |
 | **Screen off after** | Never, 1, 5 or 15 minutes, or 1 hour without a touch. New content from the phone switches the screen on again. |
-| **Status** | The phone connection, the number of paired phones, the pairing window, the address of the web page, the free memory, the time since power-on, the firmware version. |
+| **Status** | The sequence that plays (name and step), the phone connection, the number of paired phones, the pairing window, the address of the web page, the free memory, the time since power-on, the firmware version. |
 | **Settings** | Type the PIN to open the Settings page. |
 
 The menu closes after 30 seconds without a touch. When it closes, the Settings page locks again.
@@ -109,12 +113,14 @@ the screen-off time, change the PIN, open the pairing window and forget all phon
 | Path | Content |
 | --- | --- |
 | `main/config.h` | Settings to change before the build: name, pairing window, PIN, quick statuses, timings |
-| `main/main.c` | Start, message queue, persistent storage (flash partition `content`, NVS) |
+| `main/main.c` | Start, message queue, persistent storage (flash partitions `content` and `sequence`, NVS) |
 | `main/board.c` | RGB panel, LVGL (esp_lvgl_port), backlight |
 | `main/ble.c` | NimBLE GATT server, pairing |
 | `main/proto.c` | Frame parser, CRC-32, text and image decoder. No platform code. |
 | `main/content.c` | The screen content (LVGL 9). No platform code. |
 | `main/menu.c` | The touch menu, the Settings page and the screen-off timer (LVGL 9). No platform code. |
+| `main/seq.c` | Sequences: receive, store and check; the transitions. No platform code. |
+| `main/player.c` | Plays the stored sequence with its transitions (LVGL 9). No platform code. |
 | `main/pin.c` | PIN check and lock after wrong PINs. No platform code. |
 | `main/web.c` | The web page and its API. No platform code. |
 | `main/web/index.html` | The web page. The build puts it into the firmware. |
@@ -166,7 +172,8 @@ You need CMake, a C compiler, SDL2 and zlib.
    cmake --build sim/build -j
    ```
 
-2. Run the tests of the parser, the decoder, the PIN, the web API and the animation:
+2. Run the tests of the parser, the decoder, the PIN, the web API, the sequences, the transitions, the animation
+   and the player:
 
    ```sh
    sim/build/proto-test
@@ -189,6 +196,7 @@ Options of the simulator:
 | `--port N` | The TCP port. The default is 7777. |
 | `--web-port N` | The port of the web page. The default is 8780. |
 | `--store FILE` | The file for the last content. The default is `doormoji-sim.bin`. |
+| `--sequence FILE` | The file for the sequence (the `sequence` partition). The default is `doormoji-sim.seq`. |
 | `--settings FILE` | The file for the settings (brightness, screen-off time, PIN). The default is `doormoji-sim.settings`. |
 | `--shot FILE.ppm` | Writes the screen to a PPM file after each new content. |
 | `--menu` | Opens the touch menu at start. |
@@ -199,8 +207,8 @@ To run the simulator without a window, set `SDL_VIDEODRIVER=offscreen`.
 
 ### End-to-end test
 
-This test sends text, an emote, a GIF, the brightness and a damaged frame from the DoorMoji Studio code to the
-simulator:
+This test sends text, an emote, a GIF, the brightness, the PIN, a damaged frame and a sequence from the DoorMoji
+Studio code to the simulator:
 
 ```sh
 SDL_VIDEODRIVER=offscreen sim/build/doormoji-sim --shot /tmp/doormoji.ppm &

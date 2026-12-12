@@ -4,3 +4,5 @@ phy_init,  data, phy,     0xf000,  0x1000
 factory,   app,  factory, 0x10000, 4M
 # The last text or image (main.c, store_save): header sector + DM_MAX_PAYLOAD.
 content,   data, 0x40,    ,        0x101000
+# The sequence (seq.c): header sector + sequence data.
+sequence,  data, 0x41,    ,        0x800000

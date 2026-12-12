@@ -21,18 +21,20 @@ set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../main)
 include(${FW}/web/embed.cmake)
 dm_embed_web_page(${CMAKE_CURRENT_BINARY_DIR}/web_page.c)
 add_executable(doormoji-sim main.c host.c ${FW}/proto.c ${FW}/content.c ${FW}/menu.c ${FW}/pin.c ${FW}/web.c
+               ${FW}/seq.c ${FW}/player.c
                ${CMAKE_CURRENT_BINARY_DIR}/web_page.c ${FW}/font_b612.c)
 target_include_directories(doormoji-sim PRIVATE ${FW})
 target_link_libraries(doormoji-sim lvgl ${SDL2_LIBRARIES} ZLIB::ZLIB m)
 
-add_executable(proto-test test.c host.c ${FW}/proto.c ${FW}/pin.c ${FW}/web.c ${CMAKE_CURRENT_BINARY_DIR}/web_page.c
+add_executable(proto-test test.c host.c ${FW}/proto.c ${FW}/pin.c ${FW}/web.c ${FW}/seq.c ${CMAKE_CURRENT_BINARY_DIR}/web_page.c
                ${FW}/font_b612.c)
 target_include_directories(proto-test PRIVATE ${FW})
-target_link_libraries(proto-test ZLIB::ZLIB)
+target_link_libraries(proto-test ZLIB::ZLIB m)
 enable_testing()
 add_test(NAME proto COMMAND proto-test)
 
-add_executable(content-test content_test.c host.c ${FW}/proto.c ${FW}/content.c ${FW}/font_b612.c)
+add_executable(content-test content_test.c host.c ${FW}/proto.c ${FW}/content.c ${FW}/seq.c ${FW}/player.c
+               ${FW}/font_b612.c)
 target_include_directories(content-test PRIVATE ${FW})
 target_link_libraries(content-test lvgl ${SDL2_LIBRARIES} ZLIB::ZLIB m)
 add_test(NAME content COMMAND content-test)

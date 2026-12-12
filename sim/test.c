@@ -8,6 +8,7 @@
 #include "config.h"
 #include "pin.h"
 #include "proto.h"
+#include "seq.h"
 #include "web.h"
 
 static int calls, last_status;
@@ -53,6 +54,194 @@ static size_t frame(uint8_t *out, uint8_t type, const uint8_t *p, uint32_t len) 
     uint32_t c = dm_crc32(0, out + 2, 5 + len);
     for (int i = 0; i < 4; i++) out[7 + len + i] = (uint8_t)(c >> (8 * i));
     return 11 + len;
+}
+
+// A store in RAM, as the "sequence" partition: writes can only clear bits.
+#define STORE_SIZE (64 * 1024)
+static uint8_t store[STORE_SIZE];
+static bool st_read(uint32_t off, void *b, uint32_t n) { return off + n <= STORE_SIZE && memcpy(b, store + off, n); }
+static bool st_write(uint32_t off, const void *b, uint32_t n) {
+    if (off + n > STORE_SIZE) return false;
+    for (uint32_t i = 0; i < n; i++) store[off + i] &= ((const uint8_t *)b)[i];
+    return true;
+}
+static bool st_erase(uint32_t off, uint32_t n) {
+    assert(off % 4096 == 0 && n % 4096 == 0);
+    return off + n <= STORE_SIZE && memset(store + off, 0xFF, n);
+}
+
+static uint8_t seq_data[4096];
+static uint32_t seq_len, step_at[3], step_len[3];
+
+// A sequence as the app encodes it (src/sequence.rs): a text, an image header and a text.
+static void make_sequence(void) {
+    static const uint8_t text[] = {255, 255, 255, 0, 0, 0, 96, 0, 0, 'H', 'i'};
+    static const uint8_t image[] = {16, 0, 16, 0, 1, 0, 2, 0, 0, 0, 0, 0x78, 0x9C};  // header; not inflated
+    const uint8_t *payload[3] = {text, image, text};
+    const uint32_t plen[3] = {sizeof text, sizeof image, sizeof text};
+    uint8_t *q = seq_data;
+    *q++ = DM_SEQ_VERSION, *q++ = 1, *q++ = 3, *q++ = 0, *q++ = 5;
+    memcpy(q, "Lunch", 5), q += 5;
+    for (int i = 0; i < 3; i++) {
+        step_at[i] = (uint32_t)(q - seq_data), step_len[i] = 12 + plen[i];
+        *q++ = i == 1 ? DM_IMAGE : DM_TEXT, *q++ = (uint8_t)(i + 1), *q++ = 0x58, *q++ = 0x02;  // 600 ms
+        uint32_t hold = 5000;
+        for (int k = 0; k < 4; k++) *q++ = (uint8_t)(hold >> (8 * k));
+        for (int k = 0; k < 4; k++) *q++ = (uint8_t)(plen[i] >> (8 * k));
+        memcpy(q, payload[i], plen[i]), q += plen[i];
+    }
+    seq_len = (uint32_t)(q - seq_data);
+}
+
+static int send_begin(uint32_t total) {
+    uint8_t p[4 + 10];
+    for (int k = 0; k < 4; k++) p[k] = (uint8_t)(total >> (8 * k));
+    memcpy(p + 4, seq_data, 10);
+    return dm_seq_begin(p, sizeof p);
+}
+
+static int send_step(uint16_t index, int i, uint32_t cut) {
+    uint8_t p[2 + 64];
+    p[0] = (uint8_t)index, p[1] = (uint8_t)(index >> 8);
+    memcpy(p + 2, seq_data + step_at[i], step_len[i]);
+    return dm_seq_add(p, 2 + step_len[i] - cut);
+}
+
+static int send_end(uint32_t crc) {
+    uint8_t p[4];
+    for (int k = 0; k < 4; k++) p[k] = (uint8_t)(crc >> (8 * k));
+    return dm_seq_end(p, 4);
+}
+
+static int send_all(void) {
+    int r = send_begin(seq_len);
+    for (int i = 0; i < 3 && r == DM_OK; i++) r = send_step((uint16_t)i, i, 0);
+    return r == DM_OK ? send_end(dm_crc32(0, seq_data, seq_len)) : r;
+}
+
+static void seq_tests(void) {
+    static const dm_seq_store st = {st_read, st_write, st_erase, STORE_SIZE};
+    static dm_seq q;
+    dm_seq_init(&st);
+    make_sequence();
+    memset(store, 0xFF, sizeof store);
+    assert(dm_seq_load(&q) != DM_OK);
+
+    // Good data: stored, loaded, the payloads read back.
+    assert(send_all() == DM_OK);
+    assert(dm_seq_load(&q) == DM_OK && q.count == 3 && q.random && !strcmp(q.name, "Lunch"));
+    assert(q.steps[1].type == DM_IMAGE && q.steps[1].transition == DM_SLIDE && q.steps[1].transition_ms == 600);
+    assert(q.steps[2].hold_ms == 5000 && q.steps[2].len == step_len[2] - 12);
+    uint8_t back[64];
+    assert(dm_seq_read(&q.steps[2], back) && !memcmp(back, seq_data + step_at[2] + 12, q.steps[2].len));
+
+    // After a TEXT or IMAGE, the sequence does not play again.
+    dm_seq_deactivate();
+    assert(dm_seq_load(&q) != DM_OK);
+    assert(send_all() == DM_OK && dm_seq_load(&q) == DM_OK);
+
+    // A damaged store.
+    store[DM_SEQ_DATA + step_at[2] + 13] ^= 1;
+    assert(dm_seq_load(&q) == DM_ERR_CRC);
+
+    // No SEQ_BEGIN, a wrong index, cut data, a wrong CRC, missing steps.
+    assert(send_all() == DM_OK);
+    assert(send_end(0) == DM_ERR_FORMAT && send_step(0, 0, 0) == DM_ERR_FORMAT);
+    assert(send_begin(seq_len) == DM_OK);
+    assert(dm_seq_load(&q) != DM_OK);  // SEQ_BEGIN ends the old sequence
+    assert(send_step(1, 1, 0) == DM_ERR_FORMAT);
+    assert(send_step(0, 0, 1) == DM_ERR_FORMAT);
+    assert(send_step(0, 0, 0) == DM_OK && send_step(0, 0, 0) == DM_ERR_FORMAT);
+    assert(send_end(dm_crc32(0, seq_data, seq_len)) == DM_ERR_FORMAT);
+    assert(send_begin(seq_len) == DM_OK);
+    for (int i = 0; i < 3; i++) assert(send_step((uint16_t)i, i, 0) == DM_OK);
+    assert(send_end(dm_crc32(0, seq_data, seq_len) ^ 1) == DM_ERR_CRC);
+    assert(dm_seq_load(&q) != DM_OK);
+
+    // Bad headers: version, count, length; too large for the store; a step longer than the total.
+    seq_data[0] = 2;
+    assert(send_begin(seq_len) == DM_ERR_FORMAT);
+    seq_data[0] = DM_SEQ_VERSION, seq_data[2] = 65;
+    assert(send_begin(seq_len) == DM_ERR_FORMAT);
+    seq_data[2] = 3;
+    assert(send_begin(10) == DM_ERR_FORMAT && send_begin(STORE_SIZE) == DM_ERR_SIZE);
+    assert(send_begin(10 + 36) == DM_OK && send_step(0, 0, 0) == DM_OK && send_step(1, 1, 0) == DM_ERR_SIZE);
+
+    // A bad step: transition, hold time, payload.
+    assert(send_begin(seq_len) == DM_OK);
+    seq_data[step_at[0] + 1] = DM_TRANSITIONS;
+    assert(send_step(0, 0, 0) == DM_ERR_FORMAT);
+    seq_data[step_at[0] + 1] = DM_FADE, seq_data[step_at[0] + 5] = 0;  // hold 136 ms
+    assert(send_step(0, 0, 0) == DM_ERR_FORMAT);
+    seq_data[step_at[0] + 5] = 0x13, seq_data[step_at[0] + 12 + 6] = 0;  // text size 0
+    assert(send_step(0, 0, 0) == DM_ERR_FORMAT);
+    make_sequence();
+
+    // The parser takes a SEQ_STEP with a full payload.
+    {
+        dm_parser pp;
+        dm_parser_init(&pp, cb, NULL);
+        uint32_t n = DM_MAX_FRAME;
+        uint8_t *f = calloc(1, 11 + (size_t)n);
+        size_t fl = frame(f, DM_SEQ_STEP, f + 7, n);
+        calls = 0;
+        dm_parser_feed(&pp, f, fl);
+        assert(calls == 1 && last_status == DM_OK && last_len == n);
+        free(f);
+    }
+
+    // Random order: never the same step two times, each step comes.
+    uint32_t seed = 1;
+    int seen[3] = {0}, i = 0;
+    for (int k = 0; k < 300; k++) {
+        int n = dm_seq_next(3, true, (uint16_t)i, &seed);
+        assert(n != i && n < 3);
+        seen[n]++, i = n;
+    }
+    assert(seen[0] > 50 && seen[1] > 50 && seen[2] > 50);
+    assert(dm_seq_next(3, false, 2, &seed) == 0 && dm_seq_next(1, true, 0, &seed) == 0);
+}
+
+// The transitions: from red to blue. out must change only inside the areas that dm_transition reports.
+#define PX (DM_WIDTH * DM_HEIGHT)
+static uint16_t from_px[PX], to_px[PX], out_px[PX], prev_px[PX], direct_px[PX];
+static uint8_t dirty_mask[PX];
+static void mark(void *ctx, int x0, int y0, int x1, int y1) {
+    (void)ctx;
+    assert(x0 >= 0 && y0 >= 0 && x1 < DM_WIDTH && y1 < DM_HEIGHT && x0 <= x1 && y0 <= y1);
+    for (int y = y0; y <= y1; y++) memset(dirty_mask + y * DM_WIDTH + x0, 1, (size_t)(x1 - x0 + 1));
+}
+static void ignore(void *ctx, int x0, int y0, int x1, int y1) { (void)ctx, (void)x0, (void)y0, (void)x1, (void)y1; }
+
+static void transition_tests(void) {
+    for (int i = 0; i < PX; i++) from_px[i] = 0xF800, to_px[i] = 0x001F;
+    for (uint8_t kind = 0; kind < DM_TRANSITIONS; kind++) {
+        memcpy(out_px, from_px, sizeof out_px);
+        float t0 = 0;
+        for (int k = 1; k <= 20; k++) {
+            float t1 = k / 20.0f;
+            memcpy(prev_px, out_px, sizeof out_px);
+            memset(dirty_mask, 0, sizeof dirty_mask);
+            dm_transition(kind, from_px, to_px, out_px, t0, t1, mark, NULL);
+            for (int i = 0; i < PX; i++) assert(out_px[i] == prev_px[i] || dirty_mask[i]);
+            // The same picture as one step from the start.
+            memcpy(direct_px, from_px, sizeof direct_px);
+            dm_transition(kind, from_px, to_px, direct_px, 0, t1, ignore, NULL);
+            assert(!memcmp(direct_px, out_px, sizeof out_px));
+            if (k == 10 && kind != DM_CUT && kind != DM_FADE) {
+                int old = 0, new = 0;
+                for (int i = 0; i < PX; i++) old += out_px[i] == 0xF800, new += out_px[i] == 0x001F;
+                assert(old > 0 && new > 0);
+            }
+            if (k == 10 && kind == DM_FADE) assert(out_px[0] == (15 << 11 | 15));
+            // As in the app: black lines between the 8 cards, during all of the transition.
+            if (kind == DM_FLIP_CLOCK && k < 20)
+                for (int c = 1; c < 8; c++)
+                    for (int y = 0; y < DM_HEIGHT; y++) assert(out_px[y * DM_WIDTH + c * DM_WIDTH / 8] == 0);
+            t0 = t1;
+        }
+        assert(!memcmp(out_px, to_px, sizeof out_px));
+    }
 }
 
 int main(void) {
@@ -177,6 +366,8 @@ int main(void) {
     for (int i = 0; i < DM_PIN_FREE_TRIES; i++) assert(req("POST", "/api/login", NULL, "0000") == 403);
     assert(req("POST", "/api/login", NULL, "0000") == 429 && req("POST", "/api/login", NULL, "1234") == 429);
 
+    seq_tests();
+    transition_tests();
     puts("proto-test: all tests pass");
     return 0;
 }

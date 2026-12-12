@@ -20,7 +20,9 @@
 #include "miniz.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "player.h"
 #include "proto.h"
+#include "seq.h"
 
 static const char *TAG = "doormoji";
 
@@ -37,10 +39,31 @@ static int web_result;  // for waiter; only the web server task waits
 static QueueHandle_t queue;
 
 long dm_inflate(const uint8_t *src, size_t n, uint8_t *dst, size_t cap) {
-    // The inflater in ROM. It keeps its state (11 KB) on the stack: see the stack of app_task.
-    size_t r = tinfl_decompress_mem_to_mem(dst, cap, src, n, TINFL_FLAG_PARSE_ZLIB_HEADER);
-    return r == TINFL_DECOMPRESS_MEM_TO_MEM_FAILED ? -1 : (long)r;
+    // The inflater in ROM. Its state (11 KB) is on the heap: the LVGL task also decodes (player.c).
+    tinfl_decompressor *d = malloc(sizeof *d);
+    if (!d) return -1;
+    tinfl_init(d);
+    size_t in = n, out = cap;
+    tinfl_status s = tinfl_decompress(d, src, &in, dst, dst, &out,
+                                      TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    free(d);
+    return s == TINFL_STATUS_DONE ? (long)out : -1;
 }
+
+// The sequence (seq.c) in the "sequence" partition. Writes go in 4 KB pieces: each write stops the flash cache
+// for a short time only, and the panel DMA continues from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM).
+static const esp_partition_t *seq_part;
+
+static bool seq_read(uint32_t off, void *buf, uint32_t n) { return !esp_partition_read(seq_part, off, buf, n); }
+
+static bool seq_write(uint32_t off, const void *buf, uint32_t n) {
+    for (uint32_t at = 0; at < n; at += 4096)
+        if (esp_partition_write(seq_part, off + at, (const uint8_t *)buf + at, n - at < 4096 ? n - at : 4096))
+            return false;
+    return true;
+}
+
+static bool seq_erase(uint32_t off, uint32_t n) { return !esp_partition_erase_range(seq_part, off, n); }
 
 // The last text or image, in the "content" partition: header in the first sector, payload after it.
 #define STORE_MAGIC 0x31534D44  // "DMS1"
@@ -147,14 +170,17 @@ static void web_sleep(uint8_t index) {
 
 static void menu_status(char *buf, size_t cap) {
     int left = ble_pairing_left_s(), up = (int)(esp_timer_get_time() / 60000000);
-    char pairing[40], address[32];
+    char pairing[40], address[32], sequence[100] = "";
+    lvgl_port_lock(0);  // the web server task also calls this; the lock is recursive
+    if (player_status(sequence, sizeof sequence - 1)) strcat(sequence, "\n");
+    lvgl_port_unlock();
     if (left < 0) snprintf(pairing, sizeof pairing, "open (no phone paired)");
     else if (left > 0) snprintf(pairing, sizeof pairing, "open for %d s", left);
     else snprintf(pairing, sizeof pairing, "closed");
     snprintf(buf, cap,
-             "Phone: %s\nPaired phones: %d\nNew pairing: %s\nWi-Fi: %s\nFree memory: %u KB + %u KB\n"
+             "%sPhone: %s\nPaired phones: %d\nNew pairing: %s\nWi-Fi: %s\nFree memory: %u KB + %u KB\n"
              "On for %d h %02d min\nFirmware %s",
-             ble_connected() ? "connected" : "not connected", ble_bonds(), pairing,
+             sequence, ble_connected() ? "connected" : "not connected", ble_bonds(), pairing,
              net_address(address, sizeof address) ? address : "not connected",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), up / 60, up % 60,
@@ -188,8 +214,24 @@ static void app_task(void *arg) {
             lvgl_port_unlock();
         } else if (m.type == DM_TEXT || m.type == DM_IMAGE) {
             lvgl_port_lock(0);
+            player_stop();
             r = content_apply(m.type, m.payload, m.len);
             lvgl_port_unlock();
+            if (r == DM_OK) dm_seq_deactivate();
+        } else if (m.type == DM_SEQ_BEGIN) {
+            lvgl_port_lock(0);
+            player_stop();
+            lvgl_port_unlock();
+            r = dm_seq_begin(m.payload, m.len);
+        } else if (m.type == DM_SEQ_STEP) {
+            r = dm_seq_add(m.payload, m.len);
+        } else if (m.type == DM_SEQ_END) {
+            r = dm_seq_end(m.payload, m.len);
+            if (r == DM_OK) {
+                lvgl_port_lock(0);
+                r = player_start(esp_random());
+                lvgl_port_unlock();
+            }
         }
         ESP_LOGI(TAG, "message 0x%02x, %lu bytes: status %d", m.type, (unsigned long)m.len, r);
         if (m.reply) ble_send_result((uint8_t)r);
@@ -216,8 +258,12 @@ void app_main(void) {
     lvgl_port_lock(0);
     content_init();
     menu_init(&plat, s);
+    seq_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x41, "sequence");
+    static dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0};
+    if (seq_part) seq_store.size = seq_part->size, dm_seq_init(&seq_store);
+    int r = player_start(esp_random());
     lvgl_port_unlock();
-    store_load();
+    if (r != DM_OK) store_load();
 
     xTaskCreatePinnedToCore(app_task, "app", 20 * 1024, NULL, 5, NULL, 1);
     ble_start(on_message);

@@ -1,7 +1,8 @@
 // DoorMoji simulator: an 800 x 480 window that does what the device does. DoorMoji Studio connects over TCP
 // (the desktop build, or the Android emulator at 10.0.2.2) in place of Bluetooth.
 //
-//   doormoji-sim [--port 7777] [--web-port 8780] [--store FILE] [--settings FILE] [--shot FILE.ppm] [--menu]
+//   doormoji-sim [--port 7777] [--web-port 8780] [--store FILE] [--settings FILE] [--sequence FILE]
+//                [--shot FILE.ppm] [--menu]
 //
 // The mouse is the touch screen: hold the button for 1 s to open the menu. --menu opens it at start.
 // The web page of the display is at http://127.0.0.1:8780 (web.c). Wi-Fi is simulated: any network, a password
@@ -23,10 +24,14 @@
 #include "content.h"
 #include "menu.h"
 #include "lvgl.h"
+#include "player.h"
 #include "proto.h"
+#include "seq.h"
 #include "web.h"
 
 static const char *store_path = "doormoji-sim.bin", *settings_path = "doormoji-sim.settings", *shot_path;
+static const char *seq_path = "doormoji-sim.seq";
+static int seq_fd = -1;
 static int client = -1, port = 7777, web_port = 8780;
 
 static uint32_t ticks(void) { return SDL_GetTicks(); }
@@ -74,6 +79,34 @@ static void store_load(void) {
     if (n > 1) content_apply(buf[0], buf + 1, (uint32_t)n - 1);
 }
 
+// The "sequence" partition of the device: a file of 8 MB. Bytes that the file does not have yet read as erased.
+static bool seq_read(uint32_t off, void *buf, uint32_t n) {
+    ssize_t got = pread(seq_fd, buf, n, off);
+    if (got < 0) return false;
+    memset((uint8_t *)buf + got, 0xFF, n - (size_t)got);
+    return true;
+}
+
+static bool seq_write(uint32_t off, const void *buf, uint32_t n) {
+    // As NOR flash: a write can only clear bits.
+    uint8_t *old = malloc(n ? n : 1);
+    if (!old || !seq_read(off, old, n)) return free(old), false;
+    for (uint32_t i = 0; i < n; i++) old[i] &= ((const uint8_t *)buf)[i];
+    bool ok = pwrite(seq_fd, old, n, off) == (ssize_t)n;
+    free(old);
+    return ok;
+}
+
+static bool seq_erase(uint32_t off, uint32_t n) {
+    uint8_t ff[4096];
+    memset(ff, 0xFF, sizeof ff);
+    for (uint32_t at = 0; at < n; at += sizeof ff)
+        if (pwrite(seq_fd, ff, sizeof ff, off + at) != (ssize_t)sizeof ff) return false;
+    return true;
+}
+
+static uint32_t seed(void) { return (uint32_t)SDL_GetPerformanceCounter() | 1; }
+
 // The settings stay in a file, as in the NVS of the device.
 static void menu_save(const menu_settings *m) {
     FILE *f = fopen(settings_path, "wb");
@@ -84,7 +117,8 @@ static void menu_save(const menu_settings *m) {
 }
 
 static void menu_show(const uint8_t *p, uint32_t len) {
-    if (content_apply(DM_TEXT, p, len) == DM_OK) store_save(DM_TEXT, p, len), shot();
+    player_stop();
+    if (content_apply(DM_TEXT, p, len) == DM_OK) dm_seq_deactivate(), store_save(DM_TEXT, p, len), shot();
 }
 
 // Bluetooth is simulated: a counter of paired phones and the end of the pairing window.
@@ -93,8 +127,10 @@ static uint32_t window_end = DM_PAIRING_WINDOW_S * 1000u;
 
 static void menu_status(char *buf, size_t cap) {
     int left = (int)((int32_t)(window_end - lv_tick_get()) / 1000);
-    snprintf(buf, cap, "Simulator, TCP 127.0.0.1:%d\nDoorMoji Studio: %s\nPaired phones: %d\nNew pairing: %s", port,
-             client >= 0 ? "connected" : "not connected", sim_bonds,
+    char sequence[100] = "";
+    if (player_status(sequence, sizeof sequence - 1)) strcat(sequence, "\n");
+    snprintf(buf, cap, "%sSimulator, TCP 127.0.0.1:%d\nDoorMoji Studio: %s\nPaired phones: %d\nNew pairing: %s",
+             sequence, port, client >= 0 ? "connected" : "not connected", sim_bonds,
              !sim_bonds ? "open (no phone paired)" : left > 0 ? "open" : "closed");
 }
 
@@ -157,8 +193,18 @@ static int apply(uint8_t type, const uint8_t *p, uint32_t len) {
         return DM_OK;
     }
     if (type == DM_PIN) return menu_set_pin(p, len);
+    if (type == DM_SEQ_BEGIN) return player_stop(), dm_seq_begin(p, len);
+    if (type == DM_SEQ_STEP) return dm_seq_add(p, len);
+    if (type == DM_SEQ_END) {
+        int status = dm_seq_end(p, len);
+        if (status == DM_OK) status = player_start(seed());
+        if (status == DM_OK) shot();
+        return status;
+    }
+    if (type != DM_TEXT && type != DM_IMAGE) return DM_ERR_FORMAT;
+    player_stop();
     int status = content_apply(type, p, len);
-    if (status == DM_OK) store_save(type, p, len), shot();
+    if (status == DM_OK) dm_seq_deactivate(), store_save(type, p, len), shot();
     return status;
 }
 
@@ -258,9 +304,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--web-port")) web_port = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "--settings")) settings_path = argv[i + 1];
+        else if (!strcmp(argv[i], "--sequence")) seq_path = argv[i + 1];
         else if (!strcmp(argv[i], "--store")) store_path = argv[i + 1];
         else if (!strcmp(argv[i], "--shot")) shot_path = argv[i + 1];
-        else return fprintf(stderr, "usage: %s [--port N] [--web-port N] [--store FILE] [--settings FILE] [--shot FILE.ppm] [--menu]\n", argv[0]), 2;
+        else
+            return fprintf(stderr, "usage: %s [--port N] [--web-port N] [--store FILE] [--settings FILE] "
+                                   "[--sequence FILE] [--shot FILE.ppm] [--menu]\n", argv[0]), 2;
     }
     lv_init();
     lv_tick_set_cb(ticks);
@@ -277,7 +326,11 @@ int main(int argc, char **argv) {
     static const web_platform web = {apply, menu_pin_check, menu_status, menu_get_settings, menu_set_sleep,
                                      menu_forget, menu_allow, web_random};
     web_init(&web);
-    store_load();
+    seq_fd = open(seq_path, O_RDWR | O_CREAT, 0644);
+    if (seq_fd < 0) return perror(seq_path), 1;
+    static const dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0x800000};
+    dm_seq_init(&seq_store);
+    if (player_start(seed()) != DM_OK) store_load();
     if (open_menu) menu_open();
     shot();
 

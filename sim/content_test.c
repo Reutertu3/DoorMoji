@@ -1,5 +1,6 @@
 // Test of content.c: an animation draws only the changed box of each frame. After each frame step, each image
-// pixel on the display must have the colour of the frame. Run: build/content-test (or ctest).
+// pixel on the display must have the colour of the frame. Then player.c: a sequence of two screens with a fade.
+// Run: build/content-test (or ctest).
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -7,7 +8,9 @@
 
 #include "content.h"
 #include "lvgl.h"
+#include "player.h"
 #include "proto.h"
+#include "seq.h"
 
 static uint32_t now;
 static uint32_t ticks(void) { return now; }
@@ -19,6 +22,70 @@ static const uint8_t frames[FRAMES][W * H] = {
     {0, 0, 0, 0, 0, 0, 1, 0},  // one pixel changes
     {1, 0, 0, 0, 0, 0, 0, 1},  // the box spans the image, (2,1) goes back
 };
+
+static uint8_t store[16384];
+static bool st_read(uint32_t off, void *b, uint32_t n) { return memcpy(b, store + off, n); }
+static bool st_write(uint32_t off, const void *b, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) store[off + i] &= ((const uint8_t *)b)[i];
+    return true;
+}
+static bool st_erase(uint32_t off, uint32_t n) { return memset(store + off, 0xFF, n); }
+
+// Step i: a text on a red (0) or blue (1) background. Step 1 fades in for 200 ms. Both hold for 500 ms.
+static uint32_t put_step(uint8_t *q, int i) {
+    const uint8_t text[] = {255, 255, 255, (uint8_t)(i ? 0 : 255), 0, (uint8_t)(i ? 255 : 0), 24, 0, 0, '.'};
+    uint8_t head[12] = {DM_TEXT, (uint8_t)(i ? DM_FADE : DM_CUT), (uint8_t)(i ? 200 : 0), 0, 0xF4, 0x01, 0, 0,
+                        sizeof text, 0, 0, 0};
+    memcpy(q, head, 12), memcpy(q + 12, text, sizeof text);
+    return 12 + sizeof text;
+}
+
+static void run(uint32_t ms) {
+    for (uint32_t t = 0; t < ms; t += 10) now += 10, lv_timer_handler();
+    lv_refr_now(NULL);
+}
+
+static void player_test(const uint16_t *buf) {
+    static const dm_seq_store st = {st_read, st_write, st_erase, sizeof store};
+    dm_seq_init(&st);
+    uint8_t data[128] = {DM_SEQ_VERSION, 0, 2, 0, 0}, p[4 + 64];
+    uint32_t len = 5, at[2];
+    for (int i = 0; i < 2; i++) at[i] = len, len += put_step(data + len, i);
+    for (int k = 0; k < 4; k++) p[k] = (uint8_t)(len >> (8 * k));
+    memcpy(p + 4, data, 5);
+    assert(dm_seq_begin(p, 9) == DM_OK);
+    for (int i = 0; i < 2; i++) {
+        uint32_t n = (i ? len : at[1]) - at[i];
+        p[0] = (uint8_t)i, p[1] = 0, memcpy(p + 2, data + at[i], n);
+        assert(dm_seq_add(p, 2 + n) == DM_OK);
+    }
+    uint32_t crc = dm_crc32(0, data, len);
+    assert(dm_seq_end((uint8_t *)&crc, 4) == DM_OK);
+
+    char status[80];
+    const uint16_t red = 0xF800, blue = 0x001F;
+    const uint16_t *corner = buf + DM_WIDTH + 1;
+    assert(!player_status(status, sizeof status));
+    assert(player_start(1) == DM_OK);
+    run(10);
+    assert(*corner == red && player_status(status, sizeof status) && !strcmp(status, "Sequence: no name, step 1 of 2"));
+    run(600);  // the hold time ends: halfway in the fade
+    assert(*corner != red && *corner != blue && (*corner >> 11) > 0 && (*corner & 31) > 0);
+    run(200);
+    assert(*corner == blue && player_status(status, sizeof status) && strstr(status, "step 2 of 2"));
+
+    // Screen off: the hold time stops.
+    player_sleep(true);
+    run(5400);  // without the pause, step 1 would show now
+    player_sleep(false);
+    run(100);
+    assert(*corner == blue);
+    run(500);  // back to step 1 with a cut
+    assert(*corner == red && strstr((player_status(status, sizeof status), status), "step 1 of 2"));
+
+    player_stop();
+    assert(!player_status(status, sizeof status) && *corner == red);
+}
 
 int main(void) {
     lv_init();
@@ -52,6 +119,7 @@ int main(void) {
         now += DELAY;
         lv_timer_handler();
     }
+    player_test(buf);
     puts("content-test: all tests pass");
     return 0;
 }

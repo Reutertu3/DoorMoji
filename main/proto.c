@@ -60,7 +60,7 @@ void dm_parser_feed(dm_parser *p, const uint8_t *d, size_t n) {
             if (p->got < DM_HEADER) break;
             p->len = le32(p->hdr + 3);
             p->got = 0;
-            if (p->len > DM_MAX_PAYLOAD) {
+            if (p->len > DM_MAX_FRAME) {
                 refuse(p, DM_ERR_SIZE, p->len > UINT32_MAX - 4 ? UINT32_MAX : p->len + 4);
                 break;
             }
@@ -121,15 +121,29 @@ uint32_t dm_text_build(const dm_text *t, uint8_t *out, uint32_t cap) {
     return 9 + t->text_len;
 }
 
-int dm_image_decode(const uint8_t *p, uint32_t len, dm_image *im) {
+static size_t image_size(const dm_image *im) {
+    return (size_t)im->colors * 3 + (size_t)im->frames * (2 + (size_t)im->w * im->h);
+}
+
+static int image_header(const uint8_t *p, uint32_t len, dm_image *im) {
     if (len < 11) return DM_ERR_FORMAT;
     im->w = le16(p), im->h = le16(p + 2), im->frames = le16(p + 4), im->colors = le16(p + 6);
     im->bg = rgb(p + 8);
     im->data = NULL;
     if (!im->w || im->w > DM_WIDTH || !im->h || im->h > DM_HEIGHT || !im->frames || !im->colors || im->colors > 256)
         return DM_ERR_FORMAT;
-    size_t want = (size_t)im->colors * 3 + (size_t)im->frames * (2 + (size_t)im->w * im->h);
-    if (want > DM_MAX_DECODED) return DM_ERR_SIZE;
+    return image_size(im) > DM_MAX_DECODED ? DM_ERR_SIZE : DM_OK;
+}
+
+int dm_image_check(const uint8_t *p, uint32_t len) {
+    dm_image im;
+    return image_header(p, len, &im);
+}
+
+int dm_image_decode(const uint8_t *p, uint32_t len, dm_image *im) {
+    int r = image_header(p, len, im);
+    if (r != DM_OK) return r;
+    size_t want = image_size(im);
     im->data = malloc(want);
     if (!im->data) return DM_ERR_MEMORY;
     long got = dm_inflate(p + 11, len - 11, im->data, want);

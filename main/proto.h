@@ -7,11 +7,15 @@
 #define DM_WIDTH 800
 #define DM_HEIGHT 480
 
-enum { DM_TEXT = 0x01, DM_IMAGE = 0x02, DM_BRIGHTNESS = 0x03, DM_PIN = 0x04, DM_RESULT = 0x80 };
+enum {
+    DM_TEXT = 0x01, DM_IMAGE = 0x02, DM_BRIGHTNESS = 0x03, DM_PIN = 0x04,
+    DM_SEQ_BEGIN = 0x05, DM_SEQ_STEP = 0x06, DM_SEQ_END = 0x07, DM_RESULT = 0x80
+};
 enum { DM_OK = 0, DM_ERR_CRC = 1, DM_ERR_FORMAT = 2, DM_ERR_SIZE = 3, DM_ERR_MEMORY = 4, DM_ERR_BUSY = 5 };
 
 #define DM_HEADER 7                         // 'D' 'M' type len[4]
-#define DM_MAX_PAYLOAD (1024 * 1024)        // compressed message, also the size kept in flash
+#define DM_MAX_PAYLOAD (1024 * 1024)        // TEXT or IMAGE payload, also the size kept in flash
+#define DM_MAX_FRAME (DM_MAX_PAYLOAD + 14)  // a SEQ_STEP: index, step header and a full payload
 #define DM_MAX_DECODED (3 * 1024 * 1024)    // palette + frames after inflate (PSRAM)
 
 // status DM_OK: the callee owns payload (free()). Else payload is NULL and type is the type of the bad message.
@@ -59,6 +63,8 @@ int dm_text_parse(const uint8_t *p, uint32_t len, dm_text *out);
 // The TEXT payload of t (the reverse of dm_text_parse) into out, at most cap bytes. Returns the length, or 0.
 uint32_t dm_text_build(const dm_text *t, uint8_t *out, uint32_t cap);
 int dm_image_decode(const uint8_t *p, uint32_t len, dm_image *out);  // out->data must be freed on DM_OK
+// The header of an IMAGE payload only (no inflate): DM_OK, DM_ERR_FORMAT or DM_ERR_SIZE.
+int dm_image_check(const uint8_t *p, uint32_t len);
 static inline const uint8_t *dm_image_frame(const dm_image *im, uint16_t i, uint16_t *delay_ms) {
     const uint8_t *f = im->data + im->colors * 3 + (size_t)i * (2 + (size_t)im->w * im->h);
     *delay_ms = (uint16_t)(f[0] | f[1] << 8);
