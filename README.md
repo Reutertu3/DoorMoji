@@ -233,12 +233,8 @@ These values depend on the hardware. Change them in `main/config.h` if necessary
 
 ## Licence
 
-The firmware: [PolyForm Noncommercial 1.0.0](LICENSE.md).
-
-- You can use, change and share the firmware for a noncommercial purpose only. Commercial use needs a separate
-  licence from the author.
-- When you share the firmware or a changed version, give the licence and the line `Required Notice: Copyright
-  2026 Reutertu3 (https://github.com/Reutertu3/DoorMoji)` with it.
+The firmware: [Apache License 2.0](LICENSE). You can use it for any purpose, also commercial. When you share the
+firmware or a changed version, keep the copyright notices and give the licence and the [NOTICE](NOTICE) file with it.
 
 The B612 font: SIL Open Font License 1.1 (`main/font_OFL.txt`). The old firmware (EEZ Studio speedometer demo) is in
 `../DoorMoji-legacy-2025.tar.gz`.
