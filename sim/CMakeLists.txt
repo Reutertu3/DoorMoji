@@ -18,11 +18,15 @@ find_package(ZLIB REQUIRED)
 target_include_directories(lvgl PUBLIC ${SDL2_INCLUDE_DIRS})
 
 set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../main)
-add_executable(doormoji-sim main.c host.c ${FW}/proto.c ${FW}/content.c ${FW}/menu.c ${FW}/font_b612.c)
+include(${FW}/web/embed.cmake)
+dm_embed_web_page(${CMAKE_CURRENT_BINARY_DIR}/web_page.c)
+add_executable(doormoji-sim main.c host.c ${FW}/proto.c ${FW}/content.c ${FW}/menu.c ${FW}/pin.c ${FW}/web.c
+               ${CMAKE_CURRENT_BINARY_DIR}/web_page.c ${FW}/font_b612.c)
 target_include_directories(doormoji-sim PRIVATE ${FW})
 target_link_libraries(doormoji-sim lvgl ${SDL2_LIBRARIES} ZLIB::ZLIB m)
 
-add_executable(proto-test test.c host.c ${FW}/proto.c)
+add_executable(proto-test test.c host.c ${FW}/proto.c ${FW}/pin.c ${FW}/web.c ${CMAKE_CURRENT_BINARY_DIR}/web_page.c
+               ${FW}/font_b612.c)
 target_include_directories(proto-test PRIVATE ${FW})
 target_link_libraries(proto-test ZLIB::ZLIB)
 enable_testing()

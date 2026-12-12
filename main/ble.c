@@ -1,10 +1,12 @@
 // GATT server: one service, RX (the phone writes frames) and TX (results as notifications).
 //
 // Security: RX needs an encrypted, authenticated (MITM) link. The device shows a random 6-digit code on its screen;
-// the phone asks for it. New phones can pair only while no phone is bonded, or in the first PAIRING_WINDOW_S
-// seconds after power-on: a person at the door cannot take over the sign.
+// the phone asks for it. New phones can pair only while no phone is bonded, or for DM_PAIRING_WINDOW_S seconds
+// after power-on or after "Allow a new phone" on the PIN page of the menu: a person at the door cannot take over
+// the sign.
 #include "ble.h"
 
+#include "config.h"
 #include "content.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
@@ -17,10 +19,9 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
-#define NAME "DoorMoji"
-#define PAIRING_WINDOW_S 120
 // Power: an idle link moves to a slow connection interval; the next write asks for the fast one again.
-#define IDLE_US (5 * 1000000LL)
+#define IDLE_US (DM_BLE_IDLE_S * 1000000LL)
+#define WINDOW_US (DM_PAIRING_WINDOW_S * 1000000LL)
 
 static const char *TAG = "ble";
 static dm_parser parser;
@@ -28,6 +29,7 @@ static uint16_t conn = BLE_HS_CONN_HANDLE_NONE, tx_handle;
 static uint8_t own_addr_type;
 static esp_timer_handle_t idle_timer, window_timer;
 static bool slow;
+static int64_t window_end = WINDOW_US;  // esp_timer time
 
 void ble_store_config_init(void);
 
@@ -85,7 +87,7 @@ static const struct ble_gatt_svc_def services[] = {
 static bool pairing_allowed(void) {
     int bonds = 0;
     ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &bonds);
-    return bonds == 0 || esp_timer_get_time() < PAIRING_WINDOW_S * 1000000LL;
+    return bonds == 0 || esp_timer_get_time() < window_end;
 }
 
 static void advertise(void);
@@ -153,22 +155,21 @@ static void advertise(void) {
     f.uuids128_is_complete = 1;
     ble_gap_adv_set_fields(&f);
     struct ble_hs_adv_fields rsp = {0};
-    rsp.name = (const uint8_t *)NAME;
-    rsp.name_len = sizeof NAME - 1;
+    rsp.name = (const uint8_t *)DM_NAME;
+    rsp.name_len = sizeof DM_NAME - 1;
     rsp.name_is_complete = 1;
     ble_gap_adv_rsp_set_fields(&rsp);
-    // Units of 0.625 ms. Fast (100..150 ms) while a new phone can pair, then slow (1..1.2 s): a paired phone
-    // finds the display in a few seconds.
+    // Fast while a new phone can pair, then slow: a paired phone finds the display in a few seconds.
     bool fast = pairing_allowed();
     struct ble_gap_adv_params p = {.conn_mode = BLE_GAP_CONN_MODE_UND, .disc_mode = BLE_GAP_DISC_MODE_GEN,
-                                   .itvl_min = fast ? 160 : 1600, .itvl_max = fast ? 240 : 1920};
+                                   .itvl_min = BLE_GAP_ADV_ITVL_MS(fast ? DM_ADV_FAST_MS : DM_ADV_SLOW_MS),
+                                   .itvl_max = BLE_GAP_ADV_ITVL_MS((fast ? DM_ADV_FAST_MS : DM_ADV_SLOW_MS) * 3 / 2)};
     int rc = ble_gap_adv_start(own_addr_type, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
     if (rc && rc != BLE_HS_EALREADY) ESP_LOGE(TAG, "advertising: %d", rc);
 }
 
-static void on_window_end(void *arg) {
-    if (ble_gap_adv_active() && ble_gap_adv_stop() == 0) advertise();
-}
+static void restart_advertising(void);
+static void on_window_end(void *arg) { restart_advertising(); }
 
 static void on_sync(void) {
     ble_hs_util_ensure_addr(0);
@@ -198,8 +199,25 @@ int ble_bonds(void) {
 
 int ble_pairing_left_s(void) {
     if (ble_bonds() == 0) return -1;
-    int64_t left = PAIRING_WINDOW_S - esp_timer_get_time() / 1000000;
+    int64_t left = (window_end - esp_timer_get_time()) / 1000000;
     return left > 0 ? (int)left : 0;
+}
+
+static void restart_advertising(void) {
+    if (ble_gap_adv_active() && ble_gap_adv_stop() == 0) advertise();
+}
+
+void ble_allow_pairing(void) {
+    window_end = esp_timer_get_time() + WINDOW_US;
+    esp_timer_stop(window_timer);
+    esp_timer_start_once(window_timer, WINDOW_US);
+    restart_advertising();
+}
+
+void ble_forget_all(void) {
+    if (conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+    ble_store_clear();
+    restart_advertising();
 }
 
 void ble_start(dm_on_message cb) {
@@ -208,7 +226,7 @@ void ble_start(dm_on_message cb) {
     const esp_timer_create_args_t window = {.callback = on_window_end, .name = "ble_window"};
     ESP_ERROR_CHECK(esp_timer_create(&idle, &idle_timer));
     ESP_ERROR_CHECK(esp_timer_create(&window, &window_timer));
-    ESP_ERROR_CHECK(esp_timer_start_once(window_timer, PAIRING_WINDOW_S * 1000000LL));
+    ESP_ERROR_CHECK(esp_timer_start_once(window_timer, WINDOW_US));
     ESP_ERROR_CHECK(nimble_port_init());
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;  // bond list full: the oldest goes
@@ -221,7 +239,7 @@ void ble_start(dm_on_message cb) {
     ble_svc_gatt_init();
     ESP_ERROR_CHECK(ble_gatts_count_cfg(services));
     ESP_ERROR_CHECK(ble_gatts_add_svcs(services));
-    ble_svc_gap_device_name_set(NAME);
+    ble_svc_gap_device_name_set(DM_NAME);
     ble_store_config_init();
     nimble_port_freertos_init(host_task);
 }

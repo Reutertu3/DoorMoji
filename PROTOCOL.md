@@ -54,6 +54,7 @@ The app sends one frame. Then it waits for the RESULT before it sends the next f
 | 0x01 | TEXT | App → display |
 | 0x02 | IMAGE | App → display |
 | 0x03 | BRIGHTNESS | App → display |
+| 0x04 | PIN | App → display |
 | 0x80 | RESULT | Display → app |
 
 ### TEXT (0x01)
@@ -100,6 +101,15 @@ animation plays without end.
 | --- | --- | --- |
 | 0 | 1 | Backlight, 0 (off) to 255 |
 
+### PIN (0x04)
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 4 to 8 | The new PIN of the Settings page of the touch menu and of the web page: ASCII digits `0` to `9` |
+
+The display keeps the PIN in NVS. The old PIN is not necessary: only a paired phone with an encrypted,
+authenticated link can send this frame. Another length or another character gives FORMAT.
+
 ### RESULT (0x80)
 
 | Offset | Size | Content |
@@ -115,7 +125,31 @@ animation plays without end.
 | 4 | MEMORY | The display has not enough memory. |
 | 5 | BUSY | The display did not finish the frame before. Send again. |
 
+## Web API
+
+When the display has a Wi-Fi connection, it serves a web page on port 80 (`main/web.c`, `main/web/index.html`).
+The page sends the same payloads as the app.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `GET /` | | The page |
+| `GET /b612.ttf` | | The font of the page |
+| `POST /api/login` | The PIN | 200 and the session cookie `dm`; 403: wrong PIN; 429: locked, try later |
+| `POST /api/logout` | | 200 |
+| `GET /api/status` | | JSON: `status` (text), `brightness`, `sleep`, `default_pin`, `statuses` (text, colour), `size`, `bg` |
+| `POST /api/send?type=N` | A TEXT (1), IMAGE (2), BRIGHTNESS (3) or PIN (4) payload, without frame | JSON `status`: a status code of RESULT |
+| `POST /api/sleep` | `0` to `4`: Screen off after (never, 1 min, 5 min, 15 min, 1 h) | 200 |
+| `POST /api/allow` | | 200. A new phone can pair for `DM_PAIRING_WINDOW_S`. |
+| `POST /api/forget` | | 200. The display forgets all paired phones. |
+
+- Each `/api/` request must have the header `X-DoorMoji: 1`. Without it, the answer is 403.
+- Each `/api/` request except `login` must have the session cookie. Without a valid cookie, the answer is 401.
+- A session ends after `DM_WEB_SESSION_S` seconds without a request, at logout, or at the next login.
+- Wrong PINs on the web page and on the keypad of the touch menu count together. After `DM_PIN_FREE_TRIES` wrong
+  PINs, each wrong PIN locks the login (`DM_PIN_LOCK_S`, doubled each time, maximum `DM_PIN_LOCK_MAX_S`).
+- The page uses HTTP, not HTTPS. Use it only in a network that you trust.
+
 ## Storage
 
 The display keeps the last TEXT or IMAGE payload in the flash partition `content`. It shows it after power-on. It
-keeps the brightness in NVS.
+keeps the brightness, the screen-off time and the PIN in NVS. The Wi-Fi driver keeps the Wi-Fi network in NVS.

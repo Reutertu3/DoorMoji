@@ -1,10 +1,13 @@
 // DoorMoji simulator: an 800 x 480 window that does what the device does. DoorMoji Studio connects over TCP
 // (the desktop build, or the Android emulator at 10.0.2.2) in place of Bluetooth.
 //
-//   doormoji-sim [--port 7777] [--store FILE] [--shot FILE.ppm] [--menu]
+//   doormoji-sim [--port 7777] [--web-port 8780] [--store FILE] [--settings FILE] [--shot FILE.ppm] [--menu]
 //
 // The mouse is the touch screen: hold the button for 1 s to open the menu. --menu opens it at start.
-// --shot writes the screen to a PPM file after each message: the end-to-end test compares it.
+// The web page of the display is at http://127.0.0.1:8780 (web.c). Wi-Fi is simulated: any network, a password
+// of 8 or more characters connects.
+// --shot writes the screen to a PPM file after each new content (from the phone, the web page or the menu).
+#define _GNU_SOURCE  // strcasestr
 #include <SDL2/SDL.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -14,15 +17,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "content.h"
 #include "menu.h"
 #include "lvgl.h"
 #include "proto.h"
+#include "web.h"
 
-static const char *store_path = "doormoji-sim.bin", *shot_path;
-static int client = -1, port = 7777;
+static const char *store_path = "doormoji-sim.bin", *settings_path = "doormoji-sim.settings", *shot_path;
+static int client = -1, port = 7777, web_port = 8780;
 
 static uint32_t ticks(void) { return SDL_GetTicks(); }
 
@@ -69,33 +74,180 @@ static void store_load(void) {
     if (n > 1) content_apply(buf[0], buf + 1, (uint32_t)n - 1);
 }
 
-static void menu_save(const menu_settings *m) { printf("settings: brightness %u, sleep %u\n", m->brightness, m->sleep); }
-
-static void menu_show(const uint8_t *p, uint32_t len) {
-    if (content_apply(DM_TEXT, p, len) == DM_OK) store_save(DM_TEXT, p, len);
+// The settings stay in a file, as in the NVS of the device.
+static void menu_save(const menu_settings *m) {
+    FILE *f = fopen(settings_path, "wb");
+    if (f) fwrite(m, sizeof *m, 1, f), fclose(f);
+    printf("settings: brightness %u, sleep %u, PIN %s\n", m->brightness, m->sleep,
+           strcmp(m->pin, DM_DEFAULT_PIN) ? "changed" : "default");
+    fflush(stdout);
 }
 
+static void menu_show(const uint8_t *p, uint32_t len) {
+    if (content_apply(DM_TEXT, p, len) == DM_OK) store_save(DM_TEXT, p, len), shot();
+}
+
+// Bluetooth is simulated: a counter of paired phones and the end of the pairing window.
+static int sim_bonds = 1;
+static uint32_t window_end = DM_PAIRING_WINDOW_S * 1000u;
+
 static void menu_status(char *buf, size_t cap) {
-    snprintf(buf, cap, "Simulator, TCP 127.0.0.1:%d\nDoorMoji Studio: %s", port,
-             client >= 0 ? "connected" : "not connected");
+    int left = (int)((int32_t)(window_end - lv_tick_get()) / 1000);
+    snprintf(buf, cap, "Simulator, TCP 127.0.0.1:%d\nDoorMoji Studio: %s\nPaired phones: %d\nNew pairing: %s", port,
+             client >= 0 ? "connected" : "not connected", sim_bonds,
+             !sim_bonds ? "open (no phone paired)" : left > 0 ? "open" : "closed");
+}
+
+static void menu_forget(void) {
+    sim_bonds = 0;
+    puts("bluetooth: all phones forgotten");
+    fflush(stdout);
+}
+
+static void menu_allow(void) {
+    window_end = lv_tick_get() + DM_PAIRING_WINDOW_S * 1000u;
+    puts("bluetooth: pairing window open");
+    fflush(stdout);
+}
+
+static menu_settings settings_load(void) {
+    menu_settings s = {.brightness = 255, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN};
+    FILE *f = fopen(settings_path, "rb");
+    if (f) {
+        if (fread(&s, sizeof s, 1, f) != 1) s = (menu_settings){.brightness = 255, .pin = DM_DEFAULT_PIN};
+        s.pin[DM_PIN_MAX] = 0;  // menu_init checks the rest
+        fclose(f);
+    }
+    return s;
+}
+
+// Wi-Fi: a fixed list of networks; a scan takes 1.5 s, a connection 2 s.
+static uint32_t scan_at, connect_at;
+static char wifi_ssid[33];
+static enum { WIFI_OFF, WIFI_CONNECTING, WIFI_FAILED, WIFI_UP } wifi;
+
+static void wifi_scan(void) { scan_at = lv_tick_get(); }
+
+static bool wifi_networks(char *buf, size_t cap) {
+    if (lv_tick_elaps(scan_at) < 1500) return false;
+    snprintf(buf, cap, "Home\nHome 5G\nNeighbour\nCafé free Wi-Fi");
+    return true;
+}
+
+static void wifi_connect(const char *ssid, const char *password) {
+    snprintf(wifi_ssid, sizeof wifi_ssid, "%s", ssid);
+    wifi = strlen(password) >= 8 ? WIFI_CONNECTING : WIFI_FAILED;
+    connect_at = lv_tick_get();
+}
+
+static void wifi_forget(void) { wifi = WIFI_OFF; }
+
+static void wifi_status(char *buf, size_t cap) {
+    if (wifi == WIFI_CONNECTING && lv_tick_elaps(connect_at) > 2000) wifi = WIFI_UP;
+    if (wifi == WIFI_OFF) snprintf(buf, cap, "Not connected.\nChoose a network.");
+    else if (wifi == WIFI_FAILED) snprintf(buf, cap, "No connection to %s.\nCheck the password.", wifi_ssid);
+    else if (wifi == WIFI_CONNECTING) snprintf(buf, cap, "Connecting to %s…", wifi_ssid);
+    else snprintf(buf, cap, "Connected to %s.\n\nWeb page:\nhttp://127.0.0.1:%d", wifi_ssid, web_port);
+}
+
+// A message from the phone or the web page. Returns a DM_ status.
+static int apply(uint8_t type, const uint8_t *p, uint32_t len) {
+    if (type == DM_BRIGHTNESS && len == 1) {
+        menu_brightness(p[0]);
+        return DM_OK;
+    }
+    if (type == DM_PIN) return menu_set_pin(p, len);
+    int status = content_apply(type, p, len);
+    if (status == DM_OK) store_save(type, p, len), shot();
+    return status;
+}
+
+static void web_random(uint8_t *b, size_t n) {
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(b, 1, n, f) != n) abort();  // no session without a random token
+    fclose(f);
 }
 
 static void on_message(void *ctx, int status, uint8_t type, uint8_t *p, uint32_t len) {
     (void)ctx;
-    if (status == DM_OK) {
-        if (type == DM_BRIGHTNESS && len == 1) {
-            menu_brightness(p[0]);
-        } else {
-            status = content_apply(type, p, len);
-            if (status == DM_OK) store_save(type, p, len);
-        }
-    }
+    if (status == DM_OK) status = apply(type, p, len);
     free(p);
     printf("message 0x%02x, %u bytes: status %d\n", type, len, status);
     fflush(stdout);
     uint8_t r[12];
     if (client >= 0) send(client, r, dm_result_frame(r, (uint8_t)status), MSG_NOSIGNAL);
-    shot();
+}
+
+// The value of an HTTP header (lower-case name with colon) into out; empty when it is missing.
+static void header(const char *head, const char *name, char *out, size_t cap) {
+    const char *h = strcasestr(head, name);
+    out[0] = 0;
+    if (!h) return;
+    h += strlen(name);
+    while (*h == ' ') h++;
+    snprintf(out, cap, "%.*s", (int)strcspn(h, "\r\n"), h);
+}
+
+static void send_all(int c, const void *p, size_t n) {
+    for (const char *q = p; n;) {
+        ssize_t w = send(c, q, n, MSG_NOSIGNAL);
+        if (w <= 0) return;
+        q += w, n -= (size_t)w;
+    }
+}
+
+// One HTTP request per connection (Connection: close). Blocks for a short time: the page is on this computer.
+static void http_serve(int c) {
+    struct timeval tv = {2, 0};
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    static char head[8192];
+    size_t got = 0;
+    char *end = NULL;
+    while (!end && got < sizeof head - 1) {
+        ssize_t n = recv(c, head + got, sizeof head - 1 - got, 0);
+        if (n <= 0) break;
+        got += (size_t)n, head[got] = 0;
+        end = strstr(head, "\r\n\r\n");
+    }
+    char method[8], uri[256], value[512];
+    if (!end || sscanf(head, "%7s %255s", method, uri) != 2) return (void)close(c);
+    size_t have = got - (size_t)(end + 4 - head);
+    header(head, "\ncontent-length:", value, sizeof value);
+    size_t len = (size_t)strtoul(value, NULL, 10);
+    uint8_t *body = len <= WEB_MAX_BODY ? malloc(len + 1) : NULL;
+    if (!body) return (void)(send_all(c, "HTTP/1.1 413 Too Large\r\nConnection: close\r\n\r\n", 47), close(c));
+    memcpy(body, end + 4, have < len ? have : len);
+    for (size_t at = have; at < len;) {
+        ssize_t n = recv(c, body + at, len - at, 0);
+        if (n <= 0) break;
+        at += (size_t)n;
+    }
+    char cookie[512];
+    header(head, "\ncookie:", cookie, sizeof cookie);
+    header(head, "\nx-doormoji:", value, sizeof value);
+    static web_response r;
+    web_handle(method, uri, cookie, !strcmp(value, "1"), body, len, lv_tick_get(), &r);
+    free(body);
+    char out[512];
+    int n = snprintf(out, sizeof out,
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
+                     "%s%s%sConnection: close\r\n\r\n",
+                     r.code, r.code == 200 ? "OK" : "Error", r.type, r.len, r.cookie[0] ? "Set-Cookie: " : "",
+                     r.cookie, r.cookie[0] ? "\r\n" : "");
+    send_all(c, out, (size_t)n);
+    send_all(c, r.body, r.len);
+    close(c);
+    printf("web: %s %s: %d\n", method, uri, r.code);
+    fflush(stdout);
+}
+
+static int listen_on(int p) {
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)p), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    if (bind(s, (struct sockaddr *)&a, sizeof a) || listen(s, 4)) return -1;
+    fcntl(s, F_SETFL, O_NONBLOCK);
+    return s;
 }
 
 int main(int argc, char **argv) {
@@ -104,9 +256,11 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--menu")) open_menu = true, i--;
         else if (i + 1 == argc) return fprintf(stderr, "%s needs a value\n", argv[i]), 2;
         else if (!strcmp(argv[i], "--port")) port = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--web-port")) web_port = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--settings")) settings_path = argv[i + 1];
         else if (!strcmp(argv[i], "--store")) store_path = argv[i + 1];
         else if (!strcmp(argv[i], "--shot")) shot_path = argv[i + 1];
-        else return fprintf(stderr, "usage: %s [--port N] [--store FILE] [--shot FILE.ppm] [--menu]\n", argv[0]), 2;
+        else return fprintf(stderr, "usage: %s [--port N] [--web-port N] [--store FILE] [--settings FILE] [--shot FILE.ppm] [--menu]\n", argv[0]), 2;
     }
     lv_init();
     lv_tick_set_cb(ticks);
@@ -114,25 +268,31 @@ int main(int argc, char **argv) {
     lv_sdl_window_set_title(disp, "DoorMoji simulator");
     lv_sdl_mouse_create();
     content_init();
-    static const menu_platform plat = {brightness, menu_save, menu_show, menu_status};
-    menu_init(&plat, (menu_settings){.brightness = 255});
+    static const menu_platform plat = {brightness,  menu_save,     menu_show,     menu_status, menu_forget,
+                                       menu_allow,  wifi_scan,     wifi_networks, wifi_connect, wifi_forget,
+                                       wifi_status};
+    menu_settings s = settings_load();
+    brightness(s.brightness);
+    menu_init(&plat, s);
+    static const web_platform web = {apply, menu_pin_check, menu_status, menu_get_settings, menu_set_sleep,
+                                     menu_forget, menu_allow, web_random};
+    web_init(&web);
     store_load();
     if (open_menu) menu_open();
     shot();
 
     // Loopback only: the simulator has no pairing. The Android emulator reaches it as 10.0.2.2.
-    int srv = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    if (bind(srv, (struct sockaddr *)&a, sizeof a) || listen(srv, 1)) return perror("bind"), 1;
-    fcntl(srv, F_SETFL, O_NONBLOCK);
-    printf("DoorMoji simulator on 127.0.0.1:%d\n", port);
+    int srv = listen_on(port), www = listen_on(web_port);
+    if (srv < 0 || www < 0) return perror("bind"), 1;
+    printf("DoorMoji simulator on 127.0.0.1:%d, web page on http://127.0.0.1:%d\n", port, web_port);
     fflush(stdout);
 
     dm_parser parser;
     dm_parser_init(&parser, on_message, NULL);
     static uint8_t buf[4096];
     for (;;) {
+        int w = accept(www, NULL, NULL);
+        if (w >= 0) fcntl(w, F_SETFL, 0), http_serve(w);
         int c = accept(srv, NULL, NULL);
         if (c >= 0) {
             // One phone at a time, as with Bluetooth: a new connection replaces the old one.

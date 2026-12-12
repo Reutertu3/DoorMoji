@@ -9,4 +9,6 @@ void ble_start(dm_on_message cb);
 void ble_send_result(uint8_t code);
 bool ble_connected(void);
 int ble_bonds(void);           // paired phones
-int ble_pairing_left_s(void);  // seconds in which a new phone can pair; -1: no phone is paired, pairing is open
+int ble_pairing_left_s(void);
+void ble_allow_pairing(void);  // a new phone can pair for DM_PAIRING_WINDOW_S seconds
+void ble_forget_all(void);     // removes all paired phones and disconnects the phone  // seconds in which a new phone can pair; -1: no phone is paired, pairing is open

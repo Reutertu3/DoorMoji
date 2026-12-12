@@ -1,7 +1,8 @@
 # DoorMoji
 
 DoorMoji is a 5-inch display for a door. It shows text, pixel art, emotes, images and animated GIFs. You send
-the content from your phone over Bluetooth LE with the companion app, DoorMoji Studio (Android). DoorMoji is a
+the content from your phone over Bluetooth LE with the companion app, DoorMoji Studio (Android), or from a
+browser in your Wi-Fi network. DoorMoji is a
 loose part of the Oxide family (OxideFPV, OxideGroundControl).
 
 The text follows ASD-STE100 (Simplified Technical English).
@@ -10,7 +11,12 @@ The text follows ASD-STE100 (Simplified Technical English).
 | --- | --- | --- |
 | ![Text on the display](docs/display-text.png) | ![An emote on the display](docs/display-emote.png) | ![The touch menu](docs/display-menu.png) |
 
-The screenshots come from the simulator (`sim/`). It uses the same drawing code as the firmware.
+| Settings (behind the PIN) | Wi-Fi | Web page |
+| --- | --- | --- |
+| ![The Settings page](docs/display-settings.png) | ![The Wi-Fi page](docs/display-wifi.png) | ![The web page](docs/web-page.png) |
+
+The screenshots come from the simulator (`sim/`). It uses the same drawing code and the same web page as the
+firmware.
 
 ## Hardware
 
@@ -28,7 +34,8 @@ from the vendor of the board.
 
 ## Function
 
-- The display shows the last content that it received. It keeps the content and the brightness after a power cycle.
+- The display shows the last content that it received. It keeps the content, the brightness, the screen-off time,
+  the PIN and the Wi-Fi network after a power cycle.
 - Text uses the B612 Bold font at each size from 8 to 480 pixels. Long text can scroll in one line.
 - Pixel art, emotes, images and GIFs use one format: an indexed image with up to 256 colours and one or more
   frames. The display enlarges a small image by a whole number. Thus the pixels stay sharp.
@@ -49,10 +56,45 @@ Hold a finger on the screen for 1 second. The menu opens:
 | **Screen off now** | Switches off the backlight. Touch the screen to switch it on again. |
 | **Brightness** | The brightness of the backlight. The phone can also set it. |
 | **Screen off after** | Never, 1, 5 or 15 minutes, or 1 hour without a touch. New content from the phone switches the screen on again. |
-| **Status** | The phone connection, the number of paired phones, the pairing window, the free memory, the time since power-on, the firmware version. |
+| **Status** | The phone connection, the number of paired phones, the pairing window, the address of the web page, the free memory, the time since power-on, the firmware version. |
+| **Settings** | Type the PIN to open the Settings page. |
 
-The menu closes after 30 seconds without a touch. The menu has no Bluetooth functions: a person at the door
-cannot pair a phone or remove a paired phone.
+The menu closes after 30 seconds without a touch. When it closes, the Settings page locks again.
+
+### Settings page and PIN
+
+The Settings page is behind a PIN of 4 to 8 digits. The default PIN is `1234` (`DM_DEFAULT_PIN` in
+`main/config.h`). The Settings page shows a warning until you change it.
+
+| Item | Function |
+| --- | --- |
+| **Allow a new phone (120 s)** | Opens the pairing window again. |
+| **Forget all phones** | Removes all paired phones. Push two times. |
+| **Change PIN** | Type the new PIN two times. |
+| **Wi-Fi** | Search for networks, connect, or forget the network. |
+
+- You can also change the PIN in DoorMoji Studio (**Settings**, **PIN**) and on the web page. The old PIN is not
+  necessary there: the phone is paired, and the web page needs a login with the PIN.
+- The display keeps the PIN in NVS. It stays after a power cycle.
+- After 3 wrong PINs, each wrong PIN locks the keypad and the web login for 30 s. Each lock doubles the time, up
+  to 1 hour. The keypad and the web page count the wrong PINs together.
+
+### Wi-Fi and web page
+
+1. Open **Settings**, then **Wi-Fi**. Push **Search networks**.
+2. Select your network. Type the password and push the check key.
+3. When the display has a connection, it shows the address of the web page: `http://<IP address>` and
+   `http://doormoji.local`. The **Status** of the menu also shows it.
+4. Open the address in a browser. Log in with the PIN.
+
+The web page can show a quick status, text and images (the browser converts the image), set the brightness and
+the screen-off time, change the PIN, open the pairing window and forget all phones.
+
+- The display keeps the network. It connects again after a power cycle. Without a network, Wi-Fi stays off.
+- **Forget Wi-Fi** removes the network and switches Wi-Fi off.
+- The web page uses HTTP, not HTTPS. Use it only in a network that you trust. The web API is in
+  [PROTOCOL.md](PROTOCOL.md).
+- Wi-Fi uses more power than Bluetooth. If you do not use the web page, forget the network.
 
 ### Power and speed
 
@@ -66,12 +108,17 @@ cannot pair a phone or remove a paired phone.
 
 | Path | Content |
 | --- | --- |
+| `main/config.h` | Settings to change before the build: name, pairing window, PIN, quick statuses, timings |
 | `main/main.c` | Start, message queue, persistent storage (flash partition `content`, NVS) |
 | `main/board.c` | RGB panel, LVGL (esp_lvgl_port), backlight |
 | `main/ble.c` | NimBLE GATT server, pairing |
 | `main/proto.c` | Frame parser, CRC-32, text and image decoder. No platform code. |
 | `main/content.c` | The screen content (LVGL 9). No platform code. |
-| `main/menu.c` | The touch menu and the screen-off timer (LVGL 9). No platform code. |
+| `main/menu.c` | The touch menu, the Settings page and the screen-off timer (LVGL 9). No platform code. |
+| `main/pin.c` | PIN check and lock after wrong PINs. No platform code. |
+| `main/web.c` | The web page and its API. No platform code. |
+| `main/web/index.html` | The web page. The build puts it into the firmware. |
+| `main/net.c` | Wi-Fi, mDNS and the HTTP server |
 | `main/font_b612.c` | B612 Bold (SIL OFL 1.1, `main/font_OFL.txt`) |
 | `sim/` | The simulator and the tests for the computer |
 | `PROTOCOL.md` | The protocol between the app and the display |
@@ -104,8 +151,11 @@ delete `sdkconfig` and build again.
 
 ## Test without hardware
 
-The simulator runs the firmware code (`main/proto.c`, `main/content.c`, `main/menu.c`) on the computer. It shows the display in
-an 800 × 480 window. A TCP socket on `127.0.0.1:7777` replaces Bluetooth. DoorMoji Studio connects to it.
+The simulator runs the firmware code (`main/proto.c`, `main/content.c`, `main/menu.c`, `main/pin.c`,
+`main/web.c`) on the computer. It shows the display in an 800 × 480 window. A TCP socket on `127.0.0.1:7777`
+replaces Bluetooth. DoorMoji Studio connects to it. The web page is on `http://127.0.0.1:8780`.
+
+The Wi-Fi of the simulator is not real. It shows four networks. A password of 8 or more characters connects.
 
 You need CMake, a C compiler, SDL2 and zlib.
 
@@ -116,7 +166,7 @@ You need CMake, a C compiler, SDL2 and zlib.
    cmake --build sim/build -j
    ```
 
-2. Run the tests of the parser, the decoder and the animation:
+2. Run the tests of the parser, the decoder, the PIN, the web API and the animation:
 
    ```sh
    sim/build/proto-test
@@ -137,8 +187,10 @@ Options of the simulator:
 | Option | Function |
 | --- | --- |
 | `--port N` | The TCP port. The default is 7777. |
+| `--web-port N` | The port of the web page. The default is 8780. |
 | `--store FILE` | The file for the last content. The default is `doormoji-sim.bin`. |
-| `--shot FILE.ppm` | Writes the screen to a PPM file after each message. |
+| `--settings FILE` | The file for the settings (brightness, screen-off time, PIN). The default is `doormoji-sim.settings`. |
+| `--shot FILE.ppm` | Writes the screen to a PPM file after each new content. |
 | `--menu` | Opens the touch menu at start. |
 
 The mouse is the touch screen. Hold the left button for 1 second to open the menu.
@@ -163,20 +215,21 @@ The Android emulator reaches the computer at `10.0.2.2`. In DoorMoji Studio, ope
 
 ## Calibration
 
-These values depend on the hardware. Change them in `main/board.c` if necessary.
+These values depend on the hardware. Change them in `main/config.h` if necessary.
 
 | Value | Default | When to change |
 | --- | --- | --- |
-| `PCLK_HZ` | 18 MHz | The picture moves sideways or flickers: decrease it. |
-| `BOUNCE_LINES` | 10 | Increase it together with `PCLK_HZ`. |
-| `BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise or flickers on a camera. |
-| `PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
+| `DM_PCLK_HZ` | 18 MHz | The picture moves sideways or flickers: decrease it. |
+| `DM_BOUNCE_LINES` | 10 | Increase it together with `DM_PCLK_HZ`. |
+| `DM_BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise or flickers on a camera. |
+| `DM_PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
 
 ## Known limits
 
-- To remove all paired phones, erase the NVS partition: `idf.py erase-flash` (this also erases the content).
-- The firmware was not tested on the hardware yet. The simulator and the tests use the same protocol, rendering
-  and menu code. `board.c` (panel, touch, power) and `ble.c` only compile.
+- If you forget the PIN, erase the flash: `idf.py erase-flash`. This also erases the content, the paired phones
+  and the Wi-Fi network.
+- The firmware was not tested on the hardware yet. The simulator and the tests use the same protocol, rendering,
+  menu and web code. `board.c` (panel, touch, power), `ble.c` and `net.c` only compile.
 
 ## Licence
 

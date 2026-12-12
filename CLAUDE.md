@@ -14,14 +14,18 @@ Technical English).
 - Write all documentation in ASD-STE100 style.
 - Do not change the hardware values in `main/board.c` (pins, timings) without a reason from `Doc/` or a test on
   the board. The hardware does not change.
-- Keep `main/proto.c`, `main/content.c` and `main/menu.c` free of ESP-IDF calls. The simulator (`sim/`) compiles
-  them on the computer. The platform supplies `dm_inflate` and the `menu_platform` functions.
+- Keep `main/proto.c`, `main/content.c`, `main/menu.c`, `main/pin.c` and `main/web.c` free of ESP-IDF calls. The
+  simulator (`sim/`) compiles them on the computer. The platform supplies `dm_inflate` and the `menu_platform` and
+  `web_platform` functions.
+- Put the values that a user can change before the build into `main/config.h`.
 - A protocol change has four parts: `main/proto.c`, `src/proto.rs` of DoorMoji Studio, the tests of the two, and
   PROTOCOL.md. Do them in one change.
-- Add a test to `sim/test.c` for each parser or decoder change, and to `sim/content_test.c` for each change to the
+- Add a test to `sim/test.c` for each parser, decoder, PIN or web API change, and to `sim/content_test.c` for each change to the
   drawing of images.
-- Do not add Bluetooth functions (pairing, removal of paired phones) to the touch menu. A person at the door can
-  touch the screen.
+- Put Bluetooth and Wi-Fi functions of the touch menu (pairing, removal of paired phones, PIN, Wi-Fi) only on the
+  Settings page behind the PIN. A person at the door can touch the screen.
+- Each `/api/` route of `main/web.c` except `login` must have a valid session and the `X-DoorMoji` header. Add a
+  test to `sim/test.c` for each new route.
 - Do not trust data from Bluetooth or from flash. Check each length and each index before you use it.
 - Do not weaken the pairing rules in `main/ble.c` (encrypted, authenticated RX; the pairing window).
 - Write comments only for intent that the code cannot show.

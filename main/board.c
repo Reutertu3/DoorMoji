@@ -11,18 +11,11 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_lvgl_port.h"
+#include "config.h"
 #include "proto.h"
 
-// Calibration: the datasheet allows 25 MHz, but above ~18 MHz the PSRAM cannot feed the panel and the picture
-// shifts. Lower it if the picture drifts sideways; raise it only together with a larger bounce buffer.
-#define PCLK_HZ (18 * 1000 * 1000)
-#define BOUNCE_LINES 10
-// Calibration: PWM frequency of the backlight. Change it if the backlight whines or flickers on camera.
-#define BACKLIGHT_HZ 5000
+// The calibration values (DM_PCLK_HZ, DM_BOUNCE_LINES, DM_BACKLIGHT_HZ, DM_PM_MIN_MHZ) are in config.h.
 #define PIN_BACKLIGHT 2
-// Calibration: the lowest CPU clock when the CPU has nothing to do. The CPU fills the bounce buffers in an
-// interrupt; at 80 MHz it can be too slow and the picture drifts. Try 80 on the board for more power saving.
-#define PM_MIN_MHZ 160
 // GT911 on I2C (Doc/: TP_SDA IO19, TP_SCL IO20). The board does not connect its reset and interrupt lines.
 #define PIN_TOUCH_SDA 19
 #define PIN_TOUCH_SCL 20
@@ -39,7 +32,7 @@ static void touch_init(lv_display_t *disp) {
         if (i2c_master_probe(bus, addrs[i], 50) != ESP_OK) continue;
         esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
         io_cfg.dev_addr = addrs[i];
-        io_cfg.scl_speed_hz = 400000;
+        io_cfg.scl_speed_hz = DM_TOUCH_I2C_HZ;
         esp_lcd_touch_io_gt911_config_t gt = {.dev_addr = addrs[i]};
         esp_lcd_touch_config_t tc = {.x_max = DM_WIDTH, .y_max = DM_HEIGHT, .rst_gpio_num = GPIO_NUM_NC,
                                      .int_gpio_num = GPIO_NUM_NC, .driver_data = &gt};
@@ -61,10 +54,10 @@ void board_backlight(uint8_t level) {
 }
 
 void board_init(uint8_t brightness) {
-    esp_pm_config_t pm = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .min_freq_mhz = PM_MIN_MHZ};
+    esp_pm_config_t pm = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .min_freq_mhz = DM_PM_MIN_MHZ};
     ESP_ERROR_CHECK(esp_pm_configure(&pm));
     ledc_timer_config_t t = {.speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_8_BIT,
-                             .timer_num = LEDC_TIMER_0, .freq_hz = BACKLIGHT_HZ, .clk_cfg = LEDC_AUTO_CLK};
+                             .timer_num = LEDC_TIMER_0, .freq_hz = DM_BACKLIGHT_HZ, .clk_cfg = LEDC_AUTO_CLK};
     ESP_ERROR_CHECK(ledc_timer_config(&t));
     ledc_channel_config_t c = {.gpio_num = PIN_BACKLIGHT, .speed_mode = LEDC_LOW_SPEED_MODE,
                                .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0, .duty = 0};
@@ -73,7 +66,7 @@ void board_init(uint8_t brightness) {
     esp_lcd_rgb_panel_config_t cfg = {
         .data_width = 16,
         .num_fbs = 2,
-        .bounce_buffer_size_px = BOUNCE_LINES * DM_WIDTH,
+        .bounce_buffer_size_px = DM_BOUNCE_LINES * DM_WIDTH,
         .clk_src = LCD_CLK_SRC_DEFAULT,
         .disp_gpio_num = -1,
         .pclk_gpio_num = 42,
@@ -83,7 +76,7 @@ void board_init(uint8_t brightness) {
         // B0..B4, G0..G5, R0..R4
         .data_gpio_nums = {8, 3, 46, 9, 1, 5, 6, 7, 15, 16, 4, 45, 48, 47, 21, 14},
         .timings = {
-            .pclk_hz = PCLK_HZ,
+            .pclk_hz = DM_PCLK_HZ,
             .h_res = DM_WIDTH,
             .v_res = DM_HEIGHT,
             .hsync_back_porch = 40,

@@ -7,7 +7,7 @@
 #define DM_WIDTH 800
 #define DM_HEIGHT 480
 
-enum { DM_TEXT = 0x01, DM_IMAGE = 0x02, DM_BRIGHTNESS = 0x03, DM_RESULT = 0x80 };
+enum { DM_TEXT = 0x01, DM_IMAGE = 0x02, DM_BRIGHTNESS = 0x03, DM_PIN = 0x04, DM_RESULT = 0x80 };
 enum { DM_OK = 0, DM_ERR_CRC = 1, DM_ERR_FORMAT = 2, DM_ERR_SIZE = 3, DM_ERR_MEMORY = 4, DM_ERR_BUSY = 5 };
 
 #define DM_HEADER 7                         // 'D' 'M' type len[4]

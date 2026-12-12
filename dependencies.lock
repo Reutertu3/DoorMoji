@@ -37,6 +37,16 @@ dependencies:
       registry_url: https://components.espressif.com/
       type: service
     version: 2.9.3
+  espressif/mdns:
+    component_hash: 2fa43caa78cc170842255bc7bf71f306bc815cae12e9496bfb12372423019ac7
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.15.1
   idf:
     source:
       type: idf
@@ -51,8 +61,9 @@ dependencies:
 direct_dependencies:
 - espressif/esp_lcd_touch_gt911
 - espressif/esp_lvgl_port
+- espressif/mdns
 - idf
 - lvgl/lvgl
-manifest_hash: 4c22a1fad79ffb064523c0825557620a1080f628fb5c04a61597526f3bc7c429
+manifest_hash: ee2601f808b93b83464d393c26f36c25f96694a3bd5e4797ec1dd98252b91d4c
 target: esp32s3
 version: 3.0.0

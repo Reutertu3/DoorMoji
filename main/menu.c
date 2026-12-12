@@ -5,6 +5,7 @@
 
 #include "content.h"
 #include "lvgl.h"
+#include "pin.h"
 #include "proto.h"
 
 extern const unsigned char b612_bold_ttf[];
@@ -12,7 +13,6 @@ extern const size_t b612_bold_ttf_len;
 
 // The Dark theme of DoorMoji Studio (OxideFPV).
 #define C_BG 0x10100C
-#define C_SURFACE 0x272720
 #define C_RAISED 0x36352D
 #define C_PRESSED 0x4E4C41
 #define C_TEXT 0xF7EDDC
@@ -23,28 +23,62 @@ extern const size_t b612_bold_ttf_len;
 #define C_CAUTION 0xF0B24A
 #define C_WARNING 0xFF7370
 
-#define LONG_PRESS_MS 1000
-#define MENU_IDLE_MS 30000
+#define TOP 72  // below the title bar
+#define N(a) (sizeof(a) / sizeof *(a))
 
 static const uint16_t sleep_s[] = {0, 60, 300, 900, 3600};
 static const char *const sleep_map[] = {"Never", "1 min", "5 min", "15 min", "1 h", ""};
+static const char *const keypad_map[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
+                                         "Clear", "0", "OK", ""};
 
 static const struct {
     const char *text;
     uint32_t color;
 } presets[] = {
-    {"Come in", C_ENGAGED},   {"Busy", C_CAUTION},     {"Do not disturb", C_WARNING},
-    {"Back soon", C_TEXT},    {"Away", C_MUTED},       {"In a meeting", C_COMMAND},
+#define X(text, color) {text, color},
+    DM_QUICK_STATUSES
+#undef X
 };
+
+typedef enum { PIN_UNLOCK, PIN_NEW, PIN_REPEAT } pin_mode;
 
 static const menu_platform *plat;
 static menu_settings set;
-static lv_obj_t *panel, *status, *slider;
-static lv_font_t *font, *small;
-static bool asleep;
-static uint32_t slept_at;
+#define MAX_NETWORKS 10
 
-static void close_menu(void) { lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN); }
+static lv_obj_t *panel, *title, *bt_button, *page_main, *page_pin, *page_bt, *page_wifi, *page_pass;
+static lv_obj_t *status, *slider, *sleep_matrix, *pin_dots, *pin_message, *bt_status, *bt_message, *forget;
+static lv_obj_t *wifi_status, *wifi_list, *pass_area;
+static lv_font_t *font, *small;
+static bool asleep, forget_armed;
+static uint32_t slept_at;
+static dm_pin_guard guard;
+static pin_mode mode;
+static char entered[DM_PIN_MAX + 1], new_pin[DM_PIN_MAX + 1];
+static char networks[MAX_NETWORKS][33], ssid[33];
+static bool scanning;
+
+static lv_obj_t *text(lv_obj_t *parent, const char *s, lv_font_t *f, uint32_t color, int width);
+
+// --- Pages -----------------------------------------------------------------------------------------------------
+
+static void show_page(lv_obj_t *page, const char *heading) {
+    lv_obj_t *pages[] = {page_main, page_pin, page_bt, page_wifi, page_pass};
+    for (size_t i = 0; i < N(pages); i++)
+        pages[i] == page ? lv_obj_remove_flag(pages[i], LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(title, heading);
+    if (page == page_main) lv_obj_remove_flag(bt_button, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(bt_button, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Closing locks the Bluetooth page again: the next opening starts on the main page.
+static void close_menu(void) {
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
+    show_page(page_main, "DoorMoji");
+    memset(entered, 0, sizeof entered);
+    memset(new_pin, 0, sizeof new_pin);
+    if (pass_area) lv_textarea_set_text(pass_area, "");
+}
 
 static void sleep_now(void) {
     close_menu();
@@ -63,6 +97,89 @@ static void refresh_status(void) {
     char buf[320];
     plat->status(buf, sizeof buf);
     lv_label_set_text(status, buf);
+    lv_label_set_text(bt_status, buf);
+}
+
+static void show_dots(void) {
+    char d[DM_PIN_MAX * 4 + 1] = "";
+    for (size_t i = 0; entered[i]; i++) strcat(d, "• ");
+    lv_label_set_text(pin_dots, d);
+}
+
+static void show_wait(uint32_t ms) {
+    char m[64];
+    snprintf(m, sizeof m, "Too many wrong PINs.\nTry again in %lu s.", (unsigned long)((ms + 999) / 1000));
+    lv_label_set_text(pin_message, m);
+}
+
+static void open_pin(pin_mode m, const char *message) {
+    mode = m;
+    memset(entered, 0, sizeof entered);
+    show_dots();
+    lv_label_set_text(pin_message, message);
+    static const char *const headings[] = {"Enter the PIN", "New PIN", "New PIN again"};
+    show_page(page_pin, headings[m]);
+    if (m == PIN_UNLOCK && dm_pin_wait_ms(&guard, lv_tick_get())) show_wait(dm_pin_wait_ms(&guard, lv_tick_get()));
+}
+
+static void open_bt(const char *message) {
+    forget_armed = false;
+    lv_label_set_text(lv_obj_get_child(forget, 0), "Forget all phones");
+    bool default_pin = !strcmp(set.pin, DM_DEFAULT_PIN);
+    lv_label_set_text(bt_message, message ? message : default_pin ? "The PIN is the default PIN. Change it." : "");
+    lv_obj_set_style_text_color(bt_message, lv_color_hex(message ? C_ENGAGED : C_CAUTION), 0);
+    refresh_status();
+    show_page(page_bt, "Settings");
+}
+
+static void on_network(lv_event_t *e);
+
+// The names of the last scan as buttons.
+static void fill_networks(const char *names) {
+    lv_obj_clean(wifi_list);
+    int n = 0;
+    for (const char *p = names; *p && n < MAX_NETWORKS; n++) {
+        size_t len = strcspn(p, "\n");
+        snprintf(networks[n], sizeof networks[n], "%.*s", (int)(len < 32 ? len : 32), p);
+        lv_obj_t *b = lv_button_create(wifi_list);
+        lv_obj_set_size(b, LV_PCT(100), 56);
+        lv_obj_set_style_bg_color(b, lv_color_hex(C_RAISED), 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(C_PRESSED), LV_STATE_PRESSED);
+        lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text(l, networks[n]);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_obj_set_style_text_font(l, small, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(C_TEXT), 0);
+        lv_obj_center(l);
+        lv_obj_add_event_cb(b, on_network, LV_EVENT_CLICKED, (void *)(uintptr_t)n);
+        p += len;
+        if (*p) p++;
+    }
+    if (!n) text(wifi_list, "No network found. Search again.", small, C_MUTED, 0);
+}
+
+static void refresh_wifi(void) {
+    char buf[200];
+    plat->wifi_status(buf, sizeof buf);
+    lv_label_set_text(wifi_status, buf);
+    if (!scanning) return;
+    char names[MAX_NETWORKS * 34];
+    if (plat->wifi_networks(names, sizeof names)) scanning = false, fill_networks(names);
+}
+
+static void scan(void) {
+    scanning = true;
+    lv_obj_clean(wifi_list);
+    text(wifi_list, "Searching…", small, C_MUTED, 0);
+    plat->wifi_scan();
+}
+
+static void open_wifi(void) {
+    refresh_wifi();
+    show_page(page_wifi, "Wi-Fi");
+    if (!scanning && !lv_obj_get_child_count(wifi_list)) scan();
 }
 
 static void tick(lv_timer_t *t) {
@@ -74,11 +191,18 @@ static void tick(lv_timer_t *t) {
         return;
     }
     bool open = !lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN);
-    if (open && idle > MENU_IDLE_MS) close_menu();
+    if (open && idle > DM_MENU_IDLE_S * 1000u) close_menu();
     else if (open) refresh_status();
+    if (open && !lv_obj_has_flag(page_wifi, LV_OBJ_FLAG_HIDDEN)) refresh_wifi();
+    if (open && mode == PIN_UNLOCK && !lv_obj_has_flag(page_pin, LV_OBJ_FLAG_HIDDEN)) {
+        uint32_t w = dm_pin_wait_ms(&guard, lv_tick_get());
+        if (w) show_wait(w);
+    }
     uint32_t limit = sleep_s[set.sleep] * 1000u;
     if (limit && idle >= limit) sleep_now();
 }
+
+// --- Events ----------------------------------------------------------------------------------------------------
 
 static void on_long_press(lv_event_t *e) {
     (void)e;
@@ -90,6 +214,16 @@ static void on_close(lv_event_t *e) {
     close_menu();
 }
 
+static void on_back(lv_event_t *e) {
+    (void)e;
+    show_page(page_main, "DoorMoji");
+}
+
+static void on_bluetooth(lv_event_t *e) {
+    (void)e;
+    open_pin(PIN_UNLOCK, "");
+}
+
 static void on_off(lv_event_t *e) {
     (void)e;
     sleep_now();
@@ -97,29 +231,135 @@ static void on_off(lv_event_t *e) {
 
 static void on_preset(lv_event_t *e) {
     unsigned i = (unsigned)(uintptr_t)lv_event_get_user_data(e);
-    dm_text t = {.bg = {0x10, 0x10, 0x0C}, .size = 112, .text = presets[i].text,
-                 .text_len = (uint32_t)strlen(presets[i].text)};
-    uint32_t c = presets[i].color;
-    t.fg = (dm_rgb){(uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c};
-    uint8_t p[64];
+    uint32_t c = presets[i].color, bg = DM_QUICK_STATUS_BG;
+    dm_text t = {.fg = {(uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c},
+                 .bg = {(uint8_t)(bg >> 16), (uint8_t)(bg >> 8), (uint8_t)bg},
+                 .size = DM_QUICK_STATUS_SIZE, .text = presets[i].text, .text_len = (uint32_t)strlen(presets[i].text)};
+    uint8_t p[128];
     uint32_t n = dm_text_build(&t, p, sizeof p);
     if (n) plat->show(p, n);
     close_menu();
 }
 
 static void on_slider(lv_event_t *e) {
-    lv_obj_t *s = lv_event_get_target(e);
-    set.brightness = (uint8_t)lv_slider_get_value(s);
+    set.brightness = (uint8_t)lv_slider_get_value(lv_event_get_target(e));
     plat->backlight(set.brightness);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) plat->save(&set);
 }
 
 static void on_sleep(lv_event_t *e) {
     uint32_t i = lv_buttonmatrix_get_selected_button(lv_event_get_target(e));
-    if (i >= sizeof sleep_s / sizeof *sleep_s) return;
+    if (i >= N(sleep_s)) return;
     set.sleep = (uint8_t)i;
     plat->save(&set);
 }
+
+static void on_key(lv_event_t *e) {
+    uint32_t id = lv_buttonmatrix_get_selected_button(lv_event_get_target(e));
+    const char *key = lv_buttonmatrix_get_button_text(lv_event_get_target(e), id);
+    if (!key) return;
+    size_t n = strlen(entered);
+    if (mode == PIN_UNLOCK && dm_pin_wait_ms(&guard, lv_tick_get())) return;
+    if (!strcmp(key, "Clear")) {
+        memset(entered, 0, sizeof entered);
+    } else if (strcmp(key, "OK")) {
+        if (n < DM_PIN_MAX) entered[n] = key[0];
+    } else if (mode == PIN_UNLOCK) {
+        int r = dm_pin_check(&guard, entered, set.pin, lv_tick_get());
+        memset(entered, 0, sizeof entered);
+        uint32_t w = dm_pin_wait_ms(&guard, lv_tick_get());
+        if (r == DM_PIN_OK) {
+            open_bt(NULL);
+            return;
+        }
+        if (w) show_wait(w);
+        else lv_label_set_text(pin_message, "Wrong PIN.");
+    } else if (mode == PIN_NEW) {
+        if (!dm_pin_valid(entered)) {
+            memset(entered, 0, sizeof entered);
+            lv_label_set_text(pin_message, "Use 4 to 8 digits.");
+        } else {
+            memcpy(new_pin, entered, sizeof new_pin);
+            open_pin(PIN_REPEAT, "Type the new PIN again.");
+            return;
+        }
+    } else if (!strcmp(entered, new_pin)) {
+        memcpy(set.pin, new_pin, sizeof set.pin);
+        plat->save(&set);
+        open_bt("The PIN is changed.");
+        return;
+    } else {
+        open_pin(PIN_NEW, "The two PINs are not the same.\nStart again.");
+        return;
+    }
+    show_dots();
+}
+
+static void on_allow(lv_event_t *e) {
+    (void)e;
+    plat->allow_pairing();
+    char m[64];
+    snprintf(m, sizeof m, "A new phone can pair for %d s.", DM_PAIRING_WINDOW_S);
+    open_bt(m);
+}
+
+// Two taps: one tap must not remove all phones.
+static void on_forget(lv_event_t *e) {
+    (void)e;
+    if (!forget_armed) {
+        forget_armed = true;
+        lv_label_set_text(lv_obj_get_child(forget, 0), "Tap again to forget all");
+        return;
+    }
+    plat->forget_phones();
+    open_bt("All phones are forgotten.\nA new phone can pair now.");
+}
+
+static void on_change_pin(lv_event_t *e) {
+    (void)e;
+    open_pin(PIN_NEW, "Type a new PIN: 4 to 8 digits.");
+}
+
+static void on_wifi(lv_event_t *e) {
+    (void)e;
+    open_wifi();
+}
+
+static void on_scan(lv_event_t *e) {
+    (void)e;
+    scan();
+}
+
+static void on_wifi_forget(lv_event_t *e) {
+    (void)e;
+    plat->wifi_forget();
+    refresh_wifi();
+}
+
+static void on_network(lv_event_t *e) {
+    unsigned i = (unsigned)(uintptr_t)lv_event_get_user_data(e);
+    memcpy(ssid, networks[i], sizeof ssid);
+    lv_textarea_set_text(pass_area, "");
+    char heading[64];
+    snprintf(heading, sizeof heading, "Password: %s", ssid);
+    show_page(page_pass, heading);
+}
+
+// The OK key of the keyboard connects, its close key goes back.
+static void on_keyboard(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_READY) {
+        plat->wifi_connect(ssid, lv_textarea_get_text(pass_area));
+        lv_textarea_set_text(pass_area, "");
+    }
+    open_wifi();
+}
+
+static void on_back_settings(lv_event_t *e) {
+    (void)e;
+    open_bt(NULL);
+}
+
+// --- Construction ----------------------------------------------------------------------------------------------
 
 static void style_button(lv_obj_t *b, uint32_t bg) {
     lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
@@ -140,63 +380,67 @@ static lv_obj_t *button(lv_obj_t *parent, const char *text, uint32_t bg, lv_even
     return b;
 }
 
-static lv_obj_t *caption(lv_obj_t *parent, const char *text) {
+static lv_obj_t *text(lv_obj_t *parent, const char *s, lv_font_t *f, uint32_t color, int width) {
     lv_obj_t *l = lv_label_create(parent);
-    lv_label_set_text(l, text);
-    lv_obj_set_style_text_font(l, small, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(C_MUTED), 0);
+    lv_label_set_text(l, s);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_style_text_line_space(l, 4, 0);
+    if (width) lv_obj_set_width(l, width);
     return l;
 }
 
-static lv_obj_t *column(lv_obj_t *parent, int x, int w) {
+static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, lv_flex_flow_t flow) {
     lv_obj_t *c = lv_obj_create(parent);
     lv_obj_remove_style_all(c);
-    lv_obj_set_pos(c, x, 72);
-    lv_obj_set_size(c, w, 480 - 72 - 16);
-    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_pos(c, x, y);
+    lv_obj_set_size(c, w, h);
+    lv_obj_set_flex_flow(c, flow);
     lv_obj_set_style_pad_row(c, 12, 0);
+    lv_obj_set_style_pad_column(c, 12, 0);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     return c;
 }
 
-void menu_init(const menu_platform *p, menu_settings s) {
-    plat = p, set = s;
-    if (set.sleep >= sizeof sleep_s / sizeof *sleep_s) set.sleep = 0;
-    font = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 26);
-    small = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 20);
+static void style_matrix(lv_obj_t *m) {
+    lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(m, 0, 0);
+    lv_obj_set_style_pad_all(m, 0, 0);
+    lv_obj_set_style_pad_column(m, 6, 0);
+    lv_obj_set_style_pad_row(m, 6, 0);
+    lv_obj_set_style_text_color(m, lv_color_hex(C_TEXT), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(m, lv_color_hex(C_RAISED), LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(m, lv_color_hex(C_PRESSED), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(m, lv_color_hex(C_COMMAND_FILL), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_radius(m, 8, LV_PART_ITEMS);
+    lv_obj_set_style_shadow_width(m, 0, LV_PART_ITEMS);
+}
 
-    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-        lv_indev_set_long_press_time(i, LONG_PRESS_MS);
-    lv_obj_add_event_cb(lv_screen_active(), on_long_press, LV_EVENT_LONG_PRESSED, NULL);
-    lv_timer_create(tick, 500, NULL);
+static lv_obj_t *matrix(lv_obj_t *parent, const char *const *map, int w, int h) {
+    lv_obj_t *m = lv_buttonmatrix_create(parent);
+    lv_buttonmatrix_set_map(m, map);
+    lv_obj_set_size(m, w, h);
+    style_matrix(m);
+    return m;
+}
 
-    panel = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(panel);
-    lv_obj_set_size(panel, DM_WIDTH, DM_HEIGHT);
-    lv_obj_set_style_bg_color(panel, lv_color_hex(C_BG), 0);
-    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);  // no press goes through to the content
-    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+static lv_obj_t *page(void) {
+    lv_obj_t *p = box(panel, 0, TOP, DM_WIDTH, DM_HEIGHT - TOP, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_left(p, 24, 0);
+    lv_obj_set_style_pad_right(p, 24, 0);
+    lv_obj_set_style_pad_bottom(p, 16, 0);
+    lv_obj_set_style_pad_column(p, 24, 0);
+    return p;
+}
 
-    lv_obj_t *title = lv_label_create(panel);
-    lv_label_set_text(title, "DoorMoji");
-    lv_obj_set_style_text_font(title, font, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(C_TEXT), 0);
-    lv_obj_set_pos(title, 24, 18);
-    lv_obj_t *close = button(panel, "Close", C_RAISED, on_close, NULL);
-    lv_obj_set_size(close, 140, 56);
-    lv_obj_align(close, LV_ALIGN_TOP_RIGHT, -16, 8);
-
+static void build_main(void) {
+    page_main = page();
     // Left: quick statuses. Each one replaces the content, as a message from the phone does.
-    lv_obj_t *left = column(panel, 24, 372);
-    caption(left, "Show");
-    lv_obj_t *grid = lv_obj_create(left);
-    lv_obj_remove_style_all(grid);
-    lv_obj_set_size(grid, 372, 3 * 84);
-    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_row(grid, 12, 0);
-    lv_obj_set_style_pad_column(grid, 12, 0);
-    for (unsigned i = 0; i < sizeof presets / sizeof *presets; i++) {
+    lv_obj_t *left = box(page_main, 0, 0, 372, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    text(left, "Show", small, C_MUTED, 0);
+    lv_obj_t *grid = box(left, 0, 0, 372, 3 * 84, LV_FLEX_FLOW_ROW_WRAP);
+    for (unsigned i = 0; i < N(presets); i++) {
         lv_obj_t *b = button(grid, presets[i].text, C_RAISED, on_preset, (void *)(uintptr_t)i);
         lv_obj_set_size(b, 180, 72);
         lv_obj_set_style_border_side(b, LV_BORDER_SIDE_LEFT, 0);
@@ -204,12 +448,11 @@ void menu_init(const menu_platform *p, menu_settings s) {
         lv_obj_set_style_border_color(b, lv_color_hex(presets[i].color), 0);
         lv_obj_set_style_text_font(b, small, 0);
     }
-    lv_obj_t *off = button(left, "Screen off now", C_COMMAND_FILL, on_off, NULL);
-    lv_obj_set_size(off, 372, 64);
+    lv_obj_set_size(button(left, "Screen off now", C_COMMAND_FILL, on_off, NULL), 372, 64);
 
     // Right: settings and status.
-    lv_obj_t *right = column(panel, 420, 356);
-    caption(right, "Brightness");
+    lv_obj_t *right = box(page_main, 0, 0, 356, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    text(right, "Brightness", small, C_MUTED, 0);
     slider = lv_slider_create(right);
     lv_obj_set_size(slider, 312, 20);
     lv_obj_set_style_margin_left(slider, 16, 0);
@@ -224,32 +467,126 @@ void menu_init(const menu_platform *p, menu_settings s) {
     lv_obj_add_event_cb(slider, on_slider, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(slider, on_slider, LV_EVENT_RELEASED, NULL);
 
-    caption(right, "Screen off after");
-    lv_obj_t *m = lv_buttonmatrix_create(right);
-    lv_buttonmatrix_set_map(m, sleep_map);
+    text(right, "Screen off after", small, C_MUTED, 0);
+    lv_obj_t *m = sleep_matrix = matrix(right, sleep_map, 356, 64);
+    lv_obj_set_style_pad_column(m, 4, 0);
+    lv_obj_set_style_text_font(m, small, LV_PART_ITEMS);
     lv_buttonmatrix_set_button_ctrl_all(m, LV_BUTTONMATRIX_CTRL_CHECKABLE);
     lv_buttonmatrix_set_one_checked(m, true);
     lv_buttonmatrix_set_button_ctrl(m, set.sleep, LV_BUTTONMATRIX_CTRL_CHECKED);
-    lv_obj_set_size(m, 356, 64);
-    lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(m, 0, 0);
-    lv_obj_set_style_pad_all(m, 0, 0);
-    lv_obj_set_style_pad_column(m, 4, 0);
-    lv_obj_set_style_text_font(m, small, LV_PART_ITEMS);
-    lv_obj_set_style_text_color(m, lv_color_hex(C_TEXT), LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(m, lv_color_hex(C_RAISED), LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(m, lv_color_hex(C_COMMAND_FILL), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_radius(m, 8, LV_PART_ITEMS);
-    lv_obj_set_style_shadow_width(m, 0, LV_PART_ITEMS);
     lv_obj_add_event_cb(m, on_sleep, LV_EVENT_VALUE_CHANGED, NULL);
 
-    caption(right, "Status");
-    status = lv_label_create(right);
-    lv_obj_set_width(status, 356);
-    lv_obj_set_style_text_font(status, small, 0);
-    lv_obj_set_style_text_color(status, lv_color_hex(C_TEXT), 0);
-    lv_obj_set_style_text_line_space(status, 4, 0);
+    text(right, "Status", small, C_MUTED, 0);
+    status = text(right, "", small, C_TEXT, 356);
+}
 
+static void build_pin(void) {
+    page_pin = page();
+    lv_obj_t *left = box(page_pin, 0, 0, 340, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    pin_dots = text(left, "", font, C_TEXT, 340);
+    lv_obj_set_height(pin_dots, 48);
+    pin_message = text(left, "", small, C_CAUTION, 340);
+    lv_obj_set_flex_grow(pin_message, 1);
+    lv_obj_set_size(button(left, "Back", C_RAISED, on_back, NULL), 160, 64);
+    lv_obj_t *keys = matrix(page_pin, keypad_map, 388, LV_PCT(100));
+    lv_obj_set_style_text_font(keys, font, LV_PART_ITEMS);
+    lv_obj_add_event_cb(keys, on_key, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void build_bt(void) {
+    page_bt = page();
+    lv_obj_t *left = box(page_bt, 0, 0, 340, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    bt_status = text(left, "", small, C_TEXT, 340);
+    bt_message = text(left, "", small, C_ENGAGED, 340);
+    lv_obj_set_flex_grow(bt_message, 1);
+    lv_obj_set_size(button(left, "Back", C_RAISED, on_back, NULL), 160, 64);
+    lv_obj_t *right = box(page_bt, 0, 0, 388, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    char allow[48];
+    snprintf(allow, sizeof allow, "Allow a new phone (%d s)", DM_PAIRING_WINDOW_S);
+    lv_obj_set_size(button(right, allow, C_RAISED, on_allow, NULL), 388, 72);
+    forget = button(right, "Forget all phones", C_COMMAND_FILL, on_forget, NULL);
+    lv_obj_set_size(forget, 388, 72);
+    lv_obj_set_size(button(right, "Change PIN", C_RAISED, on_change_pin, NULL), 388, 72);
+    lv_obj_set_size(button(right, "Wi-Fi", C_RAISED, on_wifi, NULL), 388, 72);
+}
+
+static void build_wifi(void) {
+    page_wifi = page();
+    lv_obj_t *left = box(page_wifi, 0, 0, 340, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    wifi_status = text(left, "", small, C_TEXT, 340);
+    lv_obj_set_flex_grow(wifi_status, 1);
+    lv_obj_set_size(button(left, "Forget Wi-Fi", C_COMMAND_FILL, on_wifi_forget, NULL), 340, 64);
+    lv_obj_set_size(button(left, "Back", C_RAISED, on_back_settings, NULL), 160, 64);
+    lv_obj_t *right = box(page_wifi, 0, 0, 388, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_size(button(right, "Search networks", C_RAISED, on_scan, NULL), 388, 64);
+    wifi_list = box(right, 0, 0, 388, 0, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_grow(wifi_list, 1);
+    lv_obj_set_style_pad_row(wifi_list, 8, 0);
+    lv_obj_add_flag(wifi_list, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static void build_password(void) {
+    page_pass = box(panel, 0, TOP, DM_WIDTH, DM_HEIGHT - TOP, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_hor(page_pass, 16, 0);
+    lv_obj_set_style_pad_bottom(page_pass, 8, 0);
+    lv_obj_set_style_pad_row(page_pass, 8, 0);
+    pass_area = lv_textarea_create(page_pass);
+    lv_textarea_set_one_line(pass_area, true);
+    lv_textarea_set_password_mode(pass_area, true);
+    lv_textarea_set_max_length(pass_area, 63);
+    lv_textarea_set_placeholder_text(pass_area, "Password");
+    lv_obj_set_width(pass_area, LV_PCT(100));
+    lv_obj_set_style_text_font(pass_area, font, 0);
+    lv_obj_set_style_text_color(pass_area, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_bg_color(pass_area, lv_color_hex(0x0B0F13), 0);
+    lv_obj_set_style_border_color(pass_area, lv_color_hex(0x8C8778), 0);
+    lv_obj_t *kb = lv_keyboard_create(page_pass);
+    lv_keyboard_set_textarea(kb, pass_area);
+    lv_obj_set_width(kb, LV_PCT(100));
+    lv_obj_set_flex_grow(kb, 1);
+    style_matrix(kb);
+    lv_obj_set_style_text_font(kb, small, LV_PART_ITEMS);
+    lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_CANCEL, NULL);
+}
+
+void menu_init(const menu_platform *p, menu_settings s) {
+    plat = p, set = s;
+    if (set.sleep >= N(sleep_s)) set.sleep = 0;
+    if (!dm_pin_valid(set.pin)) memcpy(set.pin, DM_DEFAULT_PIN, sizeof DM_DEFAULT_PIN);
+    font = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 26);
+    small = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 20);
+    // B612 has no LVGL symbols (keyboard keys): they come from Montserrat.
+    if (font) font->fallback = &lv_font_montserrat_20;
+    if (small) small->fallback = &lv_font_montserrat_20;
+
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        lv_indev_set_long_press_time(i, DM_LONG_PRESS_MS);
+    lv_obj_add_event_cb(lv_screen_active(), on_long_press, LV_EVENT_LONG_PRESSED, NULL);
+    lv_timer_create(tick, 500, NULL);
+
+    panel = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(panel);
+    lv_obj_set_size(panel, DM_WIDTH, DM_HEIGHT);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
+    lv_obj_add_flag(panel, LV_OBJ_FLAG_CLICKABLE);  // no press goes through to the content
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+
+    title = text(panel, "DoorMoji", font, C_TEXT, 0);
+    lv_obj_set_pos(title, 24, 18);
+    lv_obj_t *close = button(panel, "Close", C_RAISED, on_close, NULL);
+    lv_obj_set_size(close, 140, 56);
+    lv_obj_align(close, LV_ALIGN_TOP_RIGHT, -16, 8);
+    bt_button = button(panel, "Settings", C_RAISED, on_bluetooth, NULL);
+    lv_obj_set_size(bt_button, 180, 56);
+    lv_obj_align(bt_button, LV_ALIGN_TOP_RIGHT, -168, 8);
+
+    build_main();
+    build_pin();
+    build_bt();
+    build_wifi();
+    build_password();
     close_menu();
 }
 
@@ -257,6 +594,31 @@ void menu_brightness(uint8_t level) {
     set.brightness = level;
     lv_slider_set_value(slider, level, LV_ANIM_OFF);
     if (!asleep) plat->backlight(level);
+    plat->save(&set);
+}
+
+int menu_set_pin(const uint8_t *p, uint32_t len) {
+    char pin[DM_PIN_MAX + 1] = "";
+    if (len < DM_PIN_MIN || len > DM_PIN_MAX) return DM_ERR_FORMAT;
+    memcpy(pin, p, len);
+    if (!dm_pin_valid(pin)) return DM_ERR_FORMAT;
+    memcpy(set.pin, pin, sizeof set.pin);
+    plat->save(&set);
+    return DM_OK;
+}
+
+int menu_pin_check(const char *pin, uint32_t *wait_ms) {
+    int r = dm_pin_check(&guard, pin, set.pin, lv_tick_get());
+    *wait_ms = dm_pin_wait_ms(&guard, lv_tick_get());
+    return r;
+}
+
+void menu_get_settings(menu_settings *out) { *out = set; }
+
+void menu_set_sleep(uint8_t index) {
+    if (index >= N(sleep_s)) return;
+    set.sleep = index;
+    lv_buttonmatrix_set_button_ctrl(sleep_matrix, index, LV_BUTTONMATRIX_CTRL_CHECKED);
     plat->save(&set);
 }
 

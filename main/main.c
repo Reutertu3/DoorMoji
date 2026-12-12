@@ -12,9 +12,11 @@
 #include "esp_timer.h"
 #include "esp_lvgl_port.h"
 #include "esp_partition.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "menu.h"
+#include "net.h"
 #include "miniz.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -26,8 +28,11 @@ typedef struct {
     uint8_t type;
     uint8_t *payload;
     uint32_t len;
-    bool reply;  // false: from the touch menu
+    bool reply;           // true: answer on Bluetooth
+    TaskHandle_t waiter;  // the web server task: gets a notification with the status
 } message;
+
+static int web_result;  // for waiter; only the web server task waits
 
 static QueueHandle_t queue;
 
@@ -76,13 +81,15 @@ static void store_load(void) {
 
 static menu_settings settings_load(void) {
     nvs_handle_t n;
-    menu_settings s = {.brightness = 200};
+    menu_settings s = {.brightness = DM_DEFAULT_BRIGHTNESS, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN};
     if (nvs_open("doormoji", NVS_READONLY, &n) == ESP_OK) {
+        size_t len = sizeof s.pin;
         nvs_get_u8(n, "bright", &s.brightness);
         nvs_get_u8(n, "sleep", &s.sleep);
+        if (nvs_get_str(n, "pin", s.pin, &len) != ESP_OK) memcpy(s.pin, DM_DEFAULT_PIN, sizeof DM_DEFAULT_PIN);
         nvs_close(n);
     }
-    return s;
+    return s;  // menu_init checks the values
 }
 
 static void settings_save(const menu_settings *s) {
@@ -90,6 +97,7 @@ static void settings_save(const menu_settings *s) {
     if (nvs_open("doormoji", NVS_READWRITE, &n) == ESP_OK) {
         nvs_set_u8(n, "bright", s->brightness);
         nvs_set_u8(n, "sleep", s->sleep);
+        nvs_set_str(n, "pin", s->pin);
         nvs_commit(n);
         nvs_close(n);
     }
@@ -97,22 +105,57 @@ static void settings_save(const menu_settings *s) {
 
 // From the menu (LVGL task): app_task shows and stores it, as a message from the phone.
 static void menu_show(const uint8_t *p, uint32_t len) {
-    message m = {DM_TEXT, malloc(len), len, false};
+    message m = {DM_TEXT, malloc(len), len, false, NULL};
     if (!m.payload) return;
     memcpy(m.payload, p, len);
     if (xQueueSend(queue, &m, 0) != pdTRUE) free(m.payload);
 }
 
+// From the web server task: the message goes through app_task as a message from the phone does.
+static int web_apply(uint8_t type, const uint8_t *p, uint32_t len) {
+    message m = {type, malloc(len ? len : 1), len, false, xTaskGetCurrentTaskHandle()};
+    if (!m.payload) return DM_ERR_MEMORY;
+    memcpy(m.payload, p, len);
+    ulTaskNotifyTake(pdTRUE, 0);
+    if (xQueueSend(queue, &m, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        free(m.payload);
+        return DM_ERR_BUSY;
+    }
+    return ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(15000)) ? web_result : DM_ERR_BUSY;
+}
+
+static void web_random(uint8_t *buf, size_t n) { esp_fill_random(buf, n); }
+
+static int web_pin_check(const char *pin, uint32_t *wait_ms) {
+    lvgl_port_lock(0);
+    int r = menu_pin_check(pin, wait_ms);
+    lvgl_port_unlock();
+    return r;
+}
+
+static void web_settings(menu_settings *s) {
+    lvgl_port_lock(0);
+    menu_get_settings(s);
+    lvgl_port_unlock();
+}
+
+static void web_sleep(uint8_t index) {
+    lvgl_port_lock(0);
+    menu_set_sleep(index);
+    lvgl_port_unlock();
+}
+
 static void menu_status(char *buf, size_t cap) {
     int left = ble_pairing_left_s(), up = (int)(esp_timer_get_time() / 60000000);
-    char pairing[40];
+    char pairing[40], address[32];
     if (left < 0) snprintf(pairing, sizeof pairing, "open (no phone paired)");
     else if (left > 0) snprintf(pairing, sizeof pairing, "open for %d s", left);
     else snprintf(pairing, sizeof pairing, "closed");
     snprintf(buf, cap,
-             "Phone: %s\nPaired phones: %d\nNew pairing: %s\nFree memory: %u KB + %u KB\nOn for %d h %02d min\n"
-             "Firmware %s",
+             "Phone: %s\nPaired phones: %d\nNew pairing: %s\nWi-Fi: %s\nFree memory: %u KB + %u KB\n"
+             "On for %d h %02d min\nFirmware %s",
              ble_connected() ? "connected" : "not connected", ble_bonds(), pairing,
+             net_address(address, sizeof address) ? address : "not connected",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), up / 60, up % 60,
              esp_app_get_description()->version);
@@ -120,7 +163,7 @@ static void menu_status(char *buf, size_t cap) {
 
 // From the Bluetooth task: a message goes to app_task, which has the stack for the inflater and may block.
 static void on_message(void *ctx, int status, uint8_t type, uint8_t *payload, uint32_t len) {
-    message m = {type, payload, len, true};
+    message m = {type, payload, len, true, NULL};
     if (status != DM_OK) {
         ble_send_result((uint8_t)status);
     } else if (xQueueSend(queue, &m, 0) != pdTRUE) {
@@ -139,6 +182,10 @@ static void app_task(void *arg) {
             menu_brightness(m.payload[0]);
             lvgl_port_unlock();
             r = DM_OK;
+        } else if (m.type == DM_PIN) {
+            lvgl_port_lock(0);
+            r = menu_set_pin(m.payload, m.len);
+            lvgl_port_unlock();
         } else if (m.type == DM_TEXT || m.type == DM_IMAGE) {
             lvgl_port_lock(0);
             r = content_apply(m.type, m.payload, m.len);
@@ -146,7 +193,8 @@ static void app_task(void *arg) {
         }
         ESP_LOGI(TAG, "message 0x%02x, %lu bytes: status %d", m.type, (unsigned long)m.len, r);
         if (m.reply) ble_send_result((uint8_t)r);
-        if (r == DM_OK && m.type != DM_BRIGHTNESS) store_save(m.type, m.payload, m.len);
+        if (m.waiter) web_result = r, xTaskNotifyGive(m.waiter);
+        if (r == DM_OK && (m.type == DM_TEXT || m.type == DM_IMAGE)) store_save(m.type, m.payload, m.len);
         free(m.payload);
     }
 }
@@ -162,7 +210,9 @@ void app_main(void) {
     menu_settings s = settings_load();
     board_init(s.brightness);
     queue = xQueueCreate(1, sizeof(message));
-    static const menu_platform plat = {board_backlight, settings_save, menu_show, menu_status};
+    static const menu_platform plat = {board_backlight, settings_save,  menu_show,    menu_status,
+                                       ble_forget_all,  ble_allow_pairing, net_scan, net_networks,
+                                       net_connect,     net_forget,     net_status};
     lvgl_port_lock(0);
     content_init();
     menu_init(&plat, s);
@@ -171,4 +221,7 @@ void app_main(void) {
 
     xTaskCreatePinnedToCore(app_task, "app", 20 * 1024, NULL, 5, NULL, 1);
     ble_start(on_message);
+    static const web_platform web = {web_apply,      web_pin_check,  menu_status,       web_settings,
+                                     web_sleep,      ble_forget_all, ble_allow_pairing, web_random};
+    net_start(&web);
 }
