@@ -65,10 +65,16 @@ jobs:
     container: espressif/idf:v6.2-beta1
     strategy:
       matrix:
-        # "": the normal build (PSRAM 80 MHz). psram120: the experimental build (sdkconfig.psram120).
-        variant: ["", psram120]
+        # "": the normal build (PSRAM 80 MHz). psram120: the experimental build (sdkconfig.psram120), file names
+        # with "-120mhz_ex".
+        include:
+          - variant: ""
+            suffix: ""
+          - variant: psram120
+            suffix: -120mhz_ex
     env:
       VARIANT: ${{ matrix.variant }}
+      SUFFIX: ${{ matrix.suffix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -92,7 +98,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name=doormoji-${TAG:-${GITHUB_SHA::7}}${VARIANT:+-$VARIANT}
+          name=doormoji-${TAG:-${GITHUB_SHA::7}}$SUFFIX
           mkdir -p "dist/$name"
           cd build
           cp --parents bootloader/bootloader.bin partition_table/partition-table.bin doormoji.bin studio.bin \
@@ -138,12 +144,12 @@ jobs:
           ### Experimental build
 
           > [!WARNING]
-          > `doormoji-*-psram120.zip` is **experimental**. Use `doormoji-vX.Y.Z.zip` for a display at the door.
+          > `doormoji-vX.Y.Z-120mhz_ex.zip` is **experimental**. Use `doormoji-vX.Y.Z.zip` for a display at the door.
           >
           > It runs PSRAM and flash at 120 MHz: the transitions are 25 to 40 % faster. But Espressif does not
           > support this speed for this board, and the firmware can crash at random when the temperature changes
           > by approximately 20 °C after the start. The flash runs above its rated speed. The Status page shows
-          > the version with `-psram120`. The reasons and the measurements are in
+          > the version with `-120mhz_ex`. The reasons and the measurements are in
           > [GRAPHICS.md](https://github.com/Reutertu3/DoorMoji/blob/main/GRAPHICS.md#fourth-round-psram-at-120-mhz).
           EOF
           gh release create "$TAG" *.zip --title "DoorMoji $TAG" --notes-file notes.md

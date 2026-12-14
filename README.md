@@ -68,7 +68,7 @@ The display keeps all content and settings after a power cycle.
 
 1. Get a **Guition JC8048W550** board. See [Hardware](#hardware).
 2. Download `doormoji-vX.Y.Z.zip` from the [releases](https://github.com/Reutertu3/DoorMoji/releases).
-   `doormoji-vX.Y.Z-psram120.zip` is an experimental, faster build: see "Build".
+   `doormoji-vX.Y.Z-120mhz_ex.zip` is an experimental, faster build: see "Build".
 3. Flash the firmware over USB. The zip file has the instructions.
 4. Install [DoorMoji Studio](https://github.com/Reutertu3/DoorMoji_Studio/releases) on your Android phone.
 5. In the app, push **Connect**.
@@ -172,7 +172,7 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 `sdkconfig.psram120` sets PSRAM and flash to 120 MHz. The transitions are 25 to 40 % faster, but the firmware can
 crash when the temperature changes by approximately 20 °C after the start. Each release has this build as
-`doormoji-vX.Y.Z-psram120.zip`. To build it next to the normal build:
+`doormoji-vX.Y.Z-120mhz_ex.zip`. To build it next to the normal build:
 
 ```sh
 idf.py -B build-psram120 -D SDKCONFIG=build-psram120/sdkconfig \

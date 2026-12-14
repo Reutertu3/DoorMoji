@@ -2,11 +2,18 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.7 (2026-12-14)
+
+### Changed
+
+- **New name for the experimental build.** The 120 MHz build is now `doormoji-vX.Y.Z-120mhz_ex.zip` (0.2.6:
+  `doormoji-v0.2.6-psram120.zip`). Its Status page shows `0.2.7-120mhz_ex`. The firmware does not change.
+
 ## 0.2.6 (2026-12-14)
 
 ### Added
 
-- **Experimental build with PSRAM at 120 MHz.** Each release also has `doormoji-vX.Y.Z-psram120.zip`. The
+- **Experimental build with PSRAM at 120 MHz.** This release also has `doormoji-v0.2.6-psram120.zip`. The
   transitions are 25 to 40 % faster (Slide: 28 pictures per second in place of 22). The firmware can crash when
   the temperature changes by approximately 20 °C after the start. The Status page shows the version as
   `0.2.6-psram120`. The normal build does not change. [GRAPHICS.md](GRAPHICS.md) has the details.
