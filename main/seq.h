@@ -55,6 +55,10 @@ uint16_t dm_seq_next(uint16_t n, bool random, uint16_t i, uint32_t *seed);
 typedef void (*dm_dirty_fn)(void *ctx, int x0, int y0, int x1, int y1);
 void dm_transition(uint8_t kind, const uint16_t *from, const uint16_t *to, uint16_t *out, float t0, float t1,
                    dm_dirty_fn dirty, void *ctx);
+// The smallest box {x0, y0, x1, y1} that holds all pixels where a and b (DM_WIDTH x DM_HEIGHT) are different. Returns
+// false if a and b are the same. Fade, Dissolve and Blinds keep each pixel at its place: outside the box they change
+// nothing.
+bool dm_diff_box(const uint16_t *a, const uint16_t *b, int box[4]);
 // The areas that change from t0 to t1 (the areas that dm_transition writes).
 void dm_transition_dirty(uint8_t kind, float t0, float t1, dm_dirty_fn dirty, void *ctx);
 // The picture at t in the rectangle x0..x1, y0..y1 (inclusive): dst is its pixel (x0, y0), stride in pixels. Each

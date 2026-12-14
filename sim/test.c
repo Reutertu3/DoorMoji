@@ -335,6 +335,13 @@ static void mark(void *ctx, int x0, int y0, int x1, int y1) {
 static void ignore(void *ctx, int x0, int y0, int x1, int y1) { (void)ctx, (void)x0, (void)y0, (void)x1, (void)y1; }
 
 static void transition_tests(void) {
+    int box[4];
+    for (int i = 0; i < PX; i++) from_px[i] = to_px[i] = 0x1234;
+    assert(!dm_diff_box(from_px, to_px, box));
+    to_px[10 * DM_WIDTH + 700] = 0, to_px[300 * DM_WIDTH + 5] = 0, to_px[200 * DM_WIDTH + 400] = 0;
+    assert(dm_diff_box(from_px, to_px, box) && box[0] == 5 && box[1] == 10 && box[2] == 700 && box[3] == 300);
+    to_px[PX - 1] = 0;  // the last pixel
+    assert(dm_diff_box(from_px, to_px, box) && box[2] == DM_WIDTH - 1 && box[3] == DM_HEIGHT - 1);
     for (int i = 0; i < PX; i++) from_px[i] = 0xF800, to_px[i] = 0x001F;
     for (uint8_t kind = 0; kind < DM_TRANSITIONS; kind++) {
         memcpy(out_px, from_px, sizeof out_px);

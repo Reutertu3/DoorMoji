@@ -19,6 +19,7 @@
 #include "content.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
+#include "esp_async_memcpy.h"
 #include "esp_lvgl_port.h"
 #include "config.h"
 #include "display/lv_display_private.h"
@@ -98,8 +99,16 @@ static bool IRAM_ATTR on_frame_done(esp_lcd_panel_handle_t p, const esp_lcd_rgb_
     return woken == pdTRUE;
 }
 
+static async_memcpy_handle_t dma;
+
 static void copy_area(uint16_t *dst, const uint16_t *src, int32_t src_stride_px, const lv_area_t *a) {
     int32_t w = lv_area_get_width(a);
+    // A full-width strip is one block in the frame buffer. The DMA writes PSRAM directly: a CPU write first reads
+    // each cache line from PSRAM, so it needs twice the bus time.
+    if (dma && w == DM_WIDTH && src_stride_px == DM_WIDTH &&
+        esp_memcpy_blocking(dma, dst + (size_t)a->y1 * DM_WIDTH, (void *)src, (size_t)w * lv_area_get_height(a) * 2,
+                            -1) == ESP_OK)
+        return;
     for (int32_t y = a->y1; y <= a->y2; y++, src += src_stride_px)
         memcpy(dst + (size_t)y * DM_WIDTH + a->x1, src, (size_t)w * 2);
 }
@@ -118,15 +127,17 @@ void board_calibrate(const dm_calib *c) {
     lut = lut_mem;
 }
 
-// A strip from LVGL into the frame buffer, through the colour table.
-static void copy_strip(uint16_t *dst, const uint16_t *src, int32_t src_stride_px, const lv_area_t *a) {
+// A strip from LVGL into the frame buffer, through the colour table. The strip is in internal RAM and LVGL does not
+// use it until flush_ready: convert it there, then copy it as it is.
+static void copy_strip(uint16_t *dst, uint16_t *src, int32_t src_stride_px, const lv_area_t *a) {
     const uint16_t *t = lut;
-    if (!t) return copy_area(dst, src, src_stride_px, a);
-    int32_t w = lv_area_get_width(a);
-    for (int32_t y = a->y1; y <= a->y2; y++, src += src_stride_px) {
-        uint16_t *d = dst + (size_t)y * DM_WIDTH + a->x1;
-        for (int32_t x = 0; x < w; x++) d[x] = t[src[x]];
+    if (t) {
+        int32_t w = lv_area_get_width(a);
+        uint16_t *s = src;
+        for (int32_t y = a->y1; y <= a->y2; y++, s += src_stride_px)
+            for (int32_t x = 0; x < w; x++) s[x] = t[s[x]];
     }
+    copy_area(dst, src, src_stride_px, a);
 }
 
 // The areas of `old` minus the areas of `skip1` and `skip2` (may be NULL), from src into dst.
@@ -170,7 +181,7 @@ static void copy_task(void *arg) {
             if (prev) sync_areas(fb[w], fb[last_fb], prev, s.frame, NULL);
             now = s.frame;
         }
-        copy_strip(fb[w], s.px, lv_area_get_width(&s.area), &s.area);
+        copy_strip(fb[w], (uint16_t *)s.px, lv_area_get_width(&s.area), &s.area);
         lv_display_flush_ready(disp);
         xSemaphoreGive(strip_done);
         if (s.last) {
@@ -212,6 +223,9 @@ static lv_display_t *display_init(void) {
     void *f[FBS];
     ESP_ERROR_CHECK(esp_lcd_rgb_panel_get_frame_buffer(panel, FBS, &f[0], &f[1], &f[2]));
     for (int i = 0; i < FBS; i++) fb[i] = f[i];
+    async_memcpy_config_t mc = ASYNC_MEMCPY_DEFAULT_CONFIG();
+    mc.dma_burst_size = 64;
+    if (esp_async_memcpy_install_gdma_ahb(&mc, &dma) != ESP_OK) dma = NULL;
     frame_done = xSemaphoreCreateBinary();
     strip_done = xSemaphoreCreateBinary();
     strips = xQueueCreate(1, sizeof(strip));

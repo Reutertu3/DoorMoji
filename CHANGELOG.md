@@ -2,6 +2,15 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.2 (2026-12-14)
+
+### Changed
+
+- **Faster transitions.** Fade shows up to 27 pictures per second (before: 10), Blinds 28 (before: 20), Slide 22
+  (before: 20). The GDMA copies full-width strips into PSRAM, Fade and the shading use a packed blend, and Fade,
+  Dissolve and Blinds draw only the box where the two screens are different. [GRAPHICS.md](GRAPHICS.md) has the
+  measurements.
+
 ## 0.2.1 (2026-12-14)
 
 Use it with DoorMoji Studio 0.5.1 or later.

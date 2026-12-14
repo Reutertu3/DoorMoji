@@ -191,9 +191,10 @@ static uint32_t hash(uint32_t x) {
     return x ^ (x >> 16);
 }
 
-// k: 0 to 256.
+// k: 0 to 256. The channels in one word, as in the fade.
 static uint16_t shade(uint16_t c, unsigned k) {
-    return (uint16_t)(((c >> 11) * k >> 8) << 11 | (((c >> 5) & 63) * k >> 8) << 5 | ((c & 31) * k >> 8));
+    uint32_t m = (((c | (uint32_t)c << 16) & 0x07E0F81F) * (k >> 3) >> 5) & 0x07E0F81F;
+    return (uint16_t)(m | m >> 16);
 }
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -300,14 +301,16 @@ void dm_transition_area(uint8_t kind, const uint16_t *from, const uint16_t *to, 
     }
     switch (kind) {
     case DM_FADE: {
-        unsigned a = (unsigned)(t * 256), b = 256 - a;
+        // The three channels of a pixel in one word (green in the high half) and one multiplication for each picture;
+        // 32 steps of alpha keep the channels apart.
+        uint32_t a = (uint32_t)(t * 32 + .5f), b = 32 - a;
         for (int y = y0; y <= y1; y++) {
             uint16_t *o = row_of(dst, stride, x0, y0, x0, y);
+            const uint16_t *f = from + (size_t)y * W, *g = to + (size_t)y * W;
             for (int x = x0; x <= x1; x++) {
-                unsigned f = from[(size_t)y * W + x], g = to[(size_t)y * W + x];
-                *o++ = (uint16_t)((((f >> 11) * b + (g >> 11) * a) >> 8) << 11 |
-                                  ((((f >> 5) & 63) * b + ((g >> 5) & 63) * a) >> 8) << 5 |
-                                  (((f & 31) * b + (g & 31) * a) >> 8));
+                uint32_t p = (f[x] | (uint32_t)f[x] << 16) & 0x07E0F81F, q = (g[x] | (uint32_t)g[x] << 16) & 0x07E0F81F;
+                uint32_t m = ((p * b + q * a) >> 5) & 0x07E0F81F;
+                *o++ = (uint16_t)(m | m >> 16);
             }
         }
         break;
@@ -353,6 +356,21 @@ void dm_transition_area(uint8_t kind, const uint16_t *from, const uint16_t *to, 
         for (int c = x0 / CARD; c <= x1 / CARD; c++) card_area(from, to, dst, stride, c, card_lt(c, t), r);
         break;
     }
+}
+
+bool dm_diff_box(const uint16_t *a, const uint16_t *b, int box[4]) {
+    box[0] = W, box[1] = H, box[2] = -1, box[3] = -1;
+    for (int y = 0; y < H; y++) {
+        const uint16_t *p = a + (size_t)y * W, *q = b + (size_t)y * W;
+        if (!memcmp(p, q, W * 2)) continue;
+        int x0 = 0, x1 = W - 1;
+        while (p[x0] == q[x0]) x0++;
+        while (p[x1] == q[x1]) x1--;
+        if (box[1] == H) box[1] = y;
+        box[3] = y;
+        box[0] = x0 < box[0] ? x0 : box[0], box[2] = x1 > box[2] ? x1 : box[2];
+    }
+    return box[3] >= 0;
 }
 
 void dm_transition_dirty(uint8_t kind, float t0, float t1, dm_dirty_fn dirty, void *ctx) {

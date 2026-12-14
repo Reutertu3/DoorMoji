@@ -10,8 +10,7 @@
 #include "proto.h"
 #include "seq.h"
 
-#define FRAME_MS 50     // 20 pictures per second in a transition
-#define FADE_STEPS 10   // a fade changes the full screen: fewer pictures
+#define FRAME_MS 33     // up to 30 pictures per second in a transition
 
 static dm_seq seq;
 static bool playing, asleep;
@@ -27,6 +26,8 @@ static uint32_t started;
 static uint16_t duration;
 static uint8_t kind;
 static float shown_t;
+static bool clip;    // Fade, Dissolve, Blinds: only the box where the two pictures are different changes
+static int box[4];
 
 static void free_buffers(void) {
     lv_draw_buf_t **b[] = {&from, &to};
@@ -42,6 +43,10 @@ static void end_transition(void) {
 }
 
 static void invalidate(void *ctx, int x0, int y0, int x1, int y1) {
+    if (clip) {
+        x0 = LV_MAX(x0, box[0]), y0 = LV_MAX(y0, box[1]), x1 = LV_MIN(x1, box[2]), y1 = LV_MIN(y1, box[3]);
+        if (x0 > x1 || y0 > y1) return;
+    }
     lv_area_t a = {x0, y0, x1, y1};
     lv_obj_invalidate_area(ctx, &a);
 }
@@ -67,7 +72,6 @@ static void on_frame(lv_timer_t *t) {
         return;
     }
     float v = (float)lv_tick_elaps(started) / duration;
-    if (kind == DM_FADE && v < 1) v = (float)(int)(v * FADE_STEPS) / FADE_STEPS;
     if (v > shown_t) {
         float t0 = shown_t;
         shown_t = v;
@@ -160,6 +164,11 @@ static void show(uint16_t i) {
         lv_obj_add_event_cb(overlay, on_overlay, LV_EVENT_COVER_CHECK, NULL);
     }
     kind = s->transition, duration = s->transition_ms, shown_t = 0, started = lv_tick_get();
+    // The first picture (lv_obj_invalidate below) is the full screen: the panel can show effects that the pictures
+    // do not have.
+    clip = kind == DM_FADE || kind == DM_DISSOLVE || kind == DM_BLINDS;
+    if (clip && !dm_diff_box((const uint16_t *)from->data, (const uint16_t *)to->data, box))
+        box[0] = box[1] = 1, box[2] = box[3] = 0;  // the same pictures: nothing to change
     lv_obj_move_foreground(overlay);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(overlay);

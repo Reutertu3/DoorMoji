@@ -18,6 +18,18 @@ Measured on the board, with a text of 120 px below the effect:
 | Fireworks, sparkle, New Year | 28.5 |
 | Fairy lights, amount 6 | 28.7 |
 
+Transitions, in pictures per second. Measured on the board with a transition time of 1 s. The content changes
+between a text and an emote of 16 × 16 pixels on the same background.
+
+| Transition | 0.2.1 | 0.2.2 | Limit |
+| :--- | ---: | ---: | :--- |
+| Fade | 8 to 10 | 27 | Only the changed box. With two different full-screen pictures: about 14. |
+| Slide | 20 | 22 | PSRAM: a full screen to read and to write for each picture. |
+| Flip clock | 15 | 15 | PSRAM and the shading of the cards. |
+| Flip disc | 11 | 11 | PSRAM: the discs read the two pictures in small pieces. |
+| Dissolve | 18 | 18 | PSRAM: the cells read the two pictures in small pieces. |
+| Blinds | 20 | 28 | The frame timer (33 ms). |
+
 ## Draw path
 
 The draw path is in `main/board.c`.
@@ -25,13 +37,15 @@ The draw path is in `main/board.c`.
 ```mermaid
 flowchart LR
     A[LVGL] -->|strips of DM_DRAW_LINES<br>internal RAM| B[Copy task<br>second CPU core]
-    B -->|colour table<br>if not neutral| C[3 frame buffers<br>PSRAM, 768 KB each]
+    B -->|colour table if not neutral<br>DMA for full-width strips| C[3 frame buffers<br>PSRAM, 768 KB each]
     C -->|bounce buffer<br>10 lines / 0.5 ms| D[RGB panel]
 ```
 
 1. LVGL draws each changed area in strips. The two strip buffers are in internal RAM. Thus LVGL does not use PSRAM.
-2. A copy task on the second CPU core copies each strip into a frame buffer in PSRAM.
-3. If the colour calibration is not neutral, the copy task changes each pixel through a table of 65 536 colours.
+2. If the colour calibration is not neutral, the copy task on the second CPU core changes each pixel of the strip
+   through a table of 65 536 colours. It changes the strip in internal RAM.
+3. The copy task copies the strip into a frame buffer in PSRAM. A strip of full width is one block in the frame
+   buffer: the GDMA copies it. The CPU copies other strips.
 4. Before the first strip of a frame, the copy task copies the changed areas of the two last frames into the new
    frame buffer. It does not copy the areas that the new frame draws again.
 5. After the last strip, the panel shows the new frame buffer at the start of the next panel frame.
@@ -71,6 +85,69 @@ These changes are on:
 
 - the SIMD fill and copy of esp_lvgl_port (5 to 13 % faster),
 - an instruction cache of 32 KB.
+
+## Transitions
+
+A transition draws its pictures with an overlay above the paused content (`main/player.c`):
+
+1. At the start, the player makes two frozen pictures in PSRAM: the old screen and the new screen, without effects.
+2. A timer starts a new picture every 33 ms (`FRAME_MS`). The player marks the areas that change.
+3. LVGL draws the marked areas. The overlay writes the pixels of the transition directly into the strip
+   (`dm_transition_area` in `main/seq.c`).
+
+Fade, Dissolve and Blinds keep each pixel at its place. Outside the box where the two pictures are different, they
+change nothing (`dm_diff_box`). After the first picture, the player marks only this box. The first picture is the
+full screen, because the panel can show effects that the frozen pictures do not have.
+
+## Performance findings
+
+These measurements were made on the board in December 2026, with the firmware 0.2.1 and a test sequence that
+plays all transitions.
+
+### The limit is the PSRAM bus
+
+All frame buffers and the frozen pictures are in PSRAM. The panel reads 768 KB from PSRAM in each panel frame (about
+32 MB/s). A full-screen picture of a transition reads 768 KB (Slide) to 1.5 MB (Fade) and writes 768 KB. The CPU
+work is small compared with the time that it waits for PSRAM.
+
+| Measurement (full screen) | Time |
+| :--- | ---: |
+| CPU copy of a frame into PSRAM | 32 ms |
+| GDMA copy of a frame into PSRAM | 21 ms |
+| Copy through the colour table, then GDMA | 33 ms |
+| Slide: read a frame from the two pictures | 22 ms |
+| Fade: read the two pictures and blend (one multiplication for each channel) | 68 ms |
+| Fade: the same with the packed blend | 51 ms |
+
+### What helps
+
+| Change | Result |
+| :--- | :--- |
+| GDMA for full-width strips | The copy of a frame needs 21 ms in place of 32 ms. A CPU write to PSRAM first reads the cache line from PSRAM; the DMA writes directly. The driver keeps the cache coherent. |
+| Packed blend | Fade and the shading of Flip disc and Flip clock put the three channels of a pixel into one 32-bit word (`0x07E0F81F`): one multiplication in place of three. Fade: 68 ms to 51 ms for each full picture. |
+| Only the changed box | Fade, Dissolve and Blinds draw only the box where the two pictures are different. A text that changes on the same background needs a small part of the screen. |
+| Frame timer 33 ms | The timer of 50 ms and the 10 steps of Fade were limits of their own. Now the drawing time is the limit. |
+
+### What does not help
+
+| Change | Why |
+| :--- | :--- |
+| Three small colour tables (one for each channel) in internal RAM | The table of 65 536 colours is fast enough, because a screen has few colours and the cache keeps them. Three lookups and the bit operations need more time: 43 ms in place of 33 ms. |
+| A higher CPU frequency | The CPU already runs at 240 MHz while it draws. It waits for PSRAM. |
+| PSRAM at 120 MHz | Octal PSRAM at 120 MHz is experimental in ESP-IDF. It can fail when the temperature changes by about 20 °C after the start. A display at a door sees such changes. |
+| `-O3` | Not measured. The code waits for PSRAM, not for the CPU, so a gain is improbable. `CONFIG_COMPILER_OPTIMIZATION_PERF` (`-O2`) is on. |
+| The colour table in internal RAM | It needs 128 KB. The largest free block of internal RAM is about 106 KB. |
+
+### Ideas for later
+
+- **Pixels at scan-out.** [Jet](https://github.com/CubeCoders/Jet), a software 3D renderer for the ESP32-S3, mixes
+  sprites into each line while the display reads it. The RGB driver can call `on_bounce_empty` to fill each bounce
+  buffer, but only without frame buffers (`num_fbs = 0`). A transition could then read the two pictures once for
+  each panel frame and write nothing. All other drawing would need a new path.
+- **DMA for the frame sync.** The copy of the old areas between the frame buffers (step 4 of the draw path) uses the
+  CPU. Blinds and Dissolve spend 7 to 10 ms for each frame on it.
+- **DMA reads of the pictures.** The transitions read the frozen pictures through the cache. A DMA that reads the
+  next rows into internal RAM while the CPU works on the current rows can be faster for Fade and Dissolve.
 
 ## Power
 
