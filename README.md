@@ -117,6 +117,44 @@ the screen-off time, change the PIN, open the pairing window and forget all phon
 - The radio sleeps between Bluetooth events. After the pairing window, the display advertises each second, not
   each 100 ms. When the phone sends nothing for 5 seconds, the display asks for a slow connection interval.
 
+### Drawing speed and its limit
+
+The effects step 30 times per second. The display can show each step only when it draws a frame in less than one
+panel frame (24 ms at 18 MHz). The panel changes the picture only at the start of a panel frame, so a frame that
+needs 25 ms takes two panel frames (48 ms, about 21 frames per second).
+
+Measured on the board, with a 120 px text below the effect:
+
+| Effect | Frames per second | Draw time | Of it: copy between the two frame buffers | Background | Text | Particles |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fireworks, amount 6 | 28 | 3.3 ms | 0.4 ms | 0.6 ms | 0.8 ms | 0.9 ms |
+| Sparkle, amount 6 | 28 | 5.7 ms | 0.6 ms | 1.1 ms | 0.9 ms | 1.4 ms |
+| New Year | 28 | 7.7 ms | 0.8 ms | 1.4 ms | 1.5 ms | 2.0 ms |
+| Fairy lights, amount 6 | 28 | 13.3 ms | 0.7 ms | 1.4 ms | 0 ms | 10.3 ms |
+| Snow, amount 6 | 21 | 24.6 ms | 7.6 ms | 6.0 ms | 4.2 ms | 2.4 ms |
+| Christmas | 21 | 32.4 ms | 5.6 ms | 5.8 ms | 2.9 ms | 13.8 ms |
+| All four at amount 10 | 12 | 66.7 ms | 9.1 ms | 17.8 ms | 5.7 ms | 29.5 ms |
+
+The limit is the work of the CPU in the frame buffers. The two frame buffers (768 KB each) are in PSRAM. Each
+pixel that LVGL writes goes through the data cache: the cache first reads the 64-byte line from PSRAM, then
+writes it back. A plain fill gets about 25 MB/s (80 ns for each pixel). Snow changes many small areas in each
+frame: LVGL fills the background of each area again, draws the text in it again, and copies the areas of the
+frame before into the other frame buffer.
+
+These tests show what is not the limit:
+
+| Test | Result |
+| --- | --- |
+| Pixel clock 14 MHz instead of 18 MHz (22 % less PSRAM traffic for the panel) | Draw time 2 to 4 % shorter. Christmas becomes slower (16 frames per second), because a panel frame is then 31 ms. |
+| No bounce buffers (the panel reads PSRAM directly, the CPU copies nothing) | Draw time the same. The picture loses its sync and moves. |
+| SIMD (PIE) fill and copy of esp_lvgl_port | Draw time 5 to 13 % shorter, frames per second the same. It stays on, because it costs no RAM. |
+| CPU frequency locked at 240 MHz | No change. |
+| 12 or 96 dirty areas instead of 24 | No improvement. |
+| Instruction cache 32 KB instead of 16 KB | Faster: the code runs from PSRAM, and LVGL uses much code for each area. It stays on. |
+
+The PSRAM bus is shared by the panel, the CPU and the code. But the panel traffic is a small part: the time goes
+to the latency of each cache line that the CPU reads from PSRAM and writes back to it.
+
 ## Structure
 
 | Path | Content |
@@ -132,6 +170,7 @@ the screen-off time, change the PIN, open the pairing window and forget all phon
 | `main/player.c` | Plays the stored sequence with its transitions (LVGL 9). No platform code. |
 | `main/demo.c` | The built-in sequence for the first start. No platform code. |
 | `main/effect.c` | The effects: a particle simulation that gives rectangles to draw. No platform code. |
+| `main/lv_blend_simd.h` | Connects the SIMD fill and copy of esp_lvgl_port to LVGL 9.2 |
 | `main/pin.c` | PIN check and lock after wrong PINs. No platform code. |
 | `main/web.c` | The web page and its API. No platform code. |
 | `main/web/index.html` | The web page. The build puts it into the firmware. |
@@ -239,7 +278,7 @@ These values depend on the hardware. Change them in `main/config.h` if necessary
 | Value | Default | When to change |
 | --- | --- | --- |
 | `DM_PCLK_HZ` | 18 MHz | The picture moves sideways or flickers: decrease it. |
-| `DM_BOUNCE_LINES` | 10 | Increase it together with `DM_PCLK_HZ`. |
+| `DM_BOUNCE_LINES` | 10 | Increase it together with `DM_PCLK_HZ`. Do not set 0: the picture then moves when the PSRAM is busy. |
 | `DM_BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise or flickers on a camera. |
 | `DM_PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
 
