@@ -1,5 +1,6 @@
 # ESP-IDF build output and downloaded components
 build/
+build-psram120/
 managed_components/
 # Generated from sdkconfig.defaults (delete it to apply a change of the defaults)
 sdkconfig

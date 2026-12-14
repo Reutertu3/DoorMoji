@@ -141,7 +141,7 @@ work is small compared with the time that it waits for PSRAM.
 | :--- | :--- |
 | Three small colour tables (one for each channel) in internal RAM | The table of 65 536 colours is fast enough, because a screen has few colours and the cache keeps them. Three lookups and the bit operations need more time: 43 ms in place of 33 ms. |
 | A higher CPU frequency | The CPU already runs at 240 MHz while it draws. It waits for PSRAM. |
-| PSRAM at 120 MHz | Octal PSRAM at 120 MHz is experimental in ESP-IDF. It can fail when the temperature changes by about 20 °C after the start. A display at a door sees such changes. |
+| PSRAM at 120 MHz in the normal build | It helps (see [Fourth round](#fourth-round-psram-at-120-mhz)), but it can fail when the temperature changes. It is a separate, experimental build. |
 | `-O3` | Not measured. The code waits for PSRAM, not for the CPU, so a gain is improbable. `CONFIG_COMPILER_OPTIMIZATION_PERF` (`-O2`) is on. |
 | The colour table in internal RAM | It needs 128 KB. The largest free block of internal RAM is about 106 KB. |
 
@@ -196,6 +196,37 @@ SIMD does not help the other parts:
 
 The panel driver fills each bounce buffer with a CPU copy from PSRAM in an interrupt, and preloads the next block
 into the cache. This work is on the first CPU core, together with the copy task.
+
+### Fourth round: PSRAM at 120 MHz
+
+The experimental build (`sdkconfig.psram120`) sets the octal PSRAM to 120 MHz in place of 80 MHz. Same firmware,
+same board, `DM_BENCH` on:
+
+| Transition | 80 MHz | 120 MHz | Time to draw each picture |
+| :--- | ---: | ---: | ---: |
+| Fade (full screen) | 14 to 17 | 20 to 23 | 37 ms → 24 ms |
+| Slide | 22 | 28 | 21.5 ms → 11 ms |
+| Flip disc | 16 | 21 | 25 ms → 21 ms |
+| Dissolve | 18 | 22 | 34.5 ms → 26 ms |
+| Flip clock | 25 | 28 to 29 | 14 ms → 12 ms |
+| Blinds | 28 | 29 | |
+| Fade (small area) | 27 | 28 | |
+
+The values are pictures per second. The copy of a full frame to the panel buffer goes from 33 ms to 28 ms.
+
+Why the build is experimental:
+
+- ESP-IDF marks octal PSRAM at 120 MHz as experimental. The timing is tuned once at the start. After a temperature
+  change of approximately 20 °C, PSRAM access can fail at random. The code runs from PSRAM, so the firmware crashes.
+- ESP-IDF can adjust the timing with the temperature sensor (`SPIRAM_TIMING_TUNING_POINT_VIA_TEMPERATURE_SENSOR`),
+  but only with GigaDevice or XMC flash. The JC8048W550 has Puya flash (`0x852018`): with this option, the start
+  stops with "The flash model has not been verified".
+- Flash and PSRAM share the MSPI core clock (240 MHz). ESP-IDF has no timing table for flash at 80 MHz with this
+  clock, so the flash also runs at 120 MHz. The Puya PY25Q128HA is rated 104 MHz for Quad I/O read (EBh) with 6
+  dummy cycles; 120 MHz needs 10 (the DC bit). ESP-IDF has no high performance mode for this flash, so it keeps 6.
+  The code runs from PSRAM, so the firmware reads the flash only at the start and for the stored content.
+
+Test status: 10 minutes at room temperature without errors or visible tearing.
 
 ## Power
 

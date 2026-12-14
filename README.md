@@ -167,6 +167,23 @@ idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 <details>
+<summary><b>Experimental build: PSRAM at 120 MHz</b></summary>
+
+`sdkconfig.psram120` sets PSRAM and flash to 120 MHz. The transitions are 25 to 40 % faster, but the firmware can
+crash when the temperature changes by approximately 20 °C after the start. Each release has this build as
+`doormoji-vX.Y.Z-psram120.zip`. To build it next to the normal build:
+
+```sh
+idf.py -B build-psram120 -D SDKCONFIG=build-psram120/sdkconfig \
+    -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.psram120" build
+idf.py -B build-psram120 -D SDKCONFIG=build-psram120/sdkconfig -p /dev/ttyACM0 flash
+```
+
+The reasons and the measurements are in [GRAPHICS.md](GRAPHICS.md#fourth-round-psram-at-120-mhz).
+
+</details>
+
+<details>
 <summary><b>Add DoorMoji Studio for the browser</b></summary>
 
 Build DoorMoji Studio into `studio-web/`, then flash again:

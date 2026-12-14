@@ -63,6 +63,12 @@ jobs:
     needs: studio-web
     runs-on: ubuntu-latest
     container: espressif/idf:v6.2-beta1
+    strategy:
+      matrix:
+        # "": the normal build (PSRAM 80 MHz). psram120: the experimental build (sdkconfig.psram120).
+        variant: ["", psram120]
+    env:
+      VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,13 +83,16 @@ jobs:
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
-          idf.py build merge-bin 2>&1 | tee build.log
+          if [ -n "$VARIANT" ]; then
+            set -- -B build -D SDKCONFIG=build/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.$VARIANT"
+          fi
+          idf.py "$@" build merge-bin 2>&1 | tee build.log
           ! grep -E '/main/.*warning:' build.log
 
       - name: Package
         shell: bash
         run: |
-          name=doormoji-${TAG:-${GITHUB_SHA::7}}
+          name=doormoji-${TAG:-${GITHUB_SHA::7}}${VARIANT:+-$VARIANT}
           mkdir -p "dist/$name"
           cd build
           cp --parents bootloader/bootloader.bin partition_table/partition-table.bin doormoji.bin studio.bin \
@@ -93,7 +102,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware
+          name: firmware${{ matrix.variant && '-' }}${{ matrix.variant }}
           path: dist/*.zip
 
   release:
@@ -107,7 +116,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: firmware
+          pattern: firmware*
+          merge-multiple: true
 
       - name: Release
         env:
@@ -124,5 +134,8 @@ jobs:
           - First installation (erases the settings, the content and the paired phones):
             `esptool --chip esp32s3 write-flash 0x0 doormoji-full.bin`
           - Update (keeps them): `esptool --chip esp32s3 -b 460800 write-flash @flash_args`
+
+          `doormoji-*-psram120.zip` is experimental: PSRAM and flash at 120 MHz, faster transitions. It can crash
+          when the temperature changes by approximately 20 °C after the start. See GRAPHICS.md.
           EOF
           gh release create "$TAG" *.zip --title "DoorMoji $TAG" --notes-file notes.md
