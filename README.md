@@ -155,6 +155,11 @@ How the display draws (`main/board.c`):
 
 While the touch menu is open, the content and the sequence below it stop.
 
+The panel reads its lines from PSRAM all the time: an interrupt copies 10 lines into a bounce buffer every 0.5 ms.
+A long write to PSRAM without a break (a new image, the two pictures of a transition) made that copy up to 1.5 ms
+late, and the panel showed wrong lines for a frame: a flicker at each sequence step. These writes now go in bands of
+16 lines with a pause of `DM_PACE_US` after each band (`dm_pace`).
+
 A transition of a sequence uses two frozen pictures: the last picture of the old screen and the first picture of
 the new screen without its effects, as in the preview of the app. The effects and animations stop during the
 transition; the effects of the new screen start when it ends. At the end the overlay goes without a full redraw:
@@ -326,6 +331,7 @@ These values depend on the hardware. Change them in `main/config.h` if necessary
 | `DM_PCLK_HZ` | 18 MHz | The picture moves sideways or flickers: decrease it. |
 | `DM_BOUNCE_LINES` | 10 | Increase it together with `DM_PCLK_HZ`. Do not set 0: the picture then moves when the PSRAM is busy. |
 | `DM_DRAW_LINES` | 12 | Lines of each strip buffer in internal RAM. More lines need less steps, but leave less RAM for Wi-Fi. |
+| `DM_PACE_US` | 300 | The screen flickers when a sequence step changes: increase it. |
 | `DM_BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise or flickers on a camera. |
 | `DM_PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
 

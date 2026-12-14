@@ -69,6 +69,9 @@
 // Lines of each of the two LVGL draw buffers in internal RAM (board.c): 1600 bytes for each line and buffer. More
 // lines draw a large change in fewer steps, but leave less internal RAM for Wi-Fi and the web server.
 #define DM_DRAW_LINES 12
+// The pause after each band of 16 lines of a full-screen picture (content.c, player.c), in us: the panel needs time
+// to read its lines from PSRAM. Increase it if the screen flickers when a sequence step changes.
+#define DM_PACE_US 300
 // PWM frequency of the backlight. The PWM switches the EN pin of the boost LED driver, which starts slowly: at
 // 5 kHz the screen is much too dark (test on the board). Change it if the backlight whines or flickers on camera.
 #define DM_BACKLIGHT_HZ 1000

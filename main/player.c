@@ -6,6 +6,7 @@
 
 #include "content.h"
 #include "lvgl.h"
+#include "src/lvgl_private.h"
 #include "proto.h"
 #include "seq.h"
 
@@ -92,10 +93,41 @@ static void on_overlay(lv_event_t *e) {
                        a.x1, a.y1, a.x2, a.y2);
 }
 
+// The picture of the content, drawn in bands with a pause after each. lv_snapshot_take clears the full picture and
+// then draws it in one go: for about 90 ms the PSRAM had no time left for the panel, which then showed wrong lines.
+// The content root has an opaque background, so the buffer needs no clear.
 static lv_draw_buf_t *snapshot(void) {
-    lv_draw_buf_t *b = lv_snapshot_take(content_root(), LV_COLOR_FORMAT_RGB565);
-    if (b && (b->header.w != DM_WIDTH || b->header.h != DM_HEIGHT || b->header.stride != DM_WIDTH * 2))
-        lv_draw_buf_destroy(b), b = NULL;
+    lv_obj_t *root = content_root();
+    lv_draw_buf_t *b = lv_draw_buf_create(DM_WIDTH, DM_HEIGHT, LV_COLOR_FORMAT_RGB565, DM_WIDTH * 2);
+    if (!b) return NULL;
+    lv_obj_update_layout(root);
+    lv_display_t *d = lv_obj_get_display(root);
+    lv_display_t *refreshing = lv_refr_get_disp_refreshing();
+    lv_layer_t *head = d->layer_head;
+    for (int32_t y = 0; y < DM_HEIGHT; y += DM_PACE_LINES) {
+        int32_t n = DM_HEIGHT - y < DM_PACE_LINES ? DM_HEIGHT - y : DM_PACE_LINES;
+        lv_draw_buf_t band = *b;
+        band.data = b->data + (size_t)y * b->header.stride;
+        band.unaligned_data = band.data;
+        band.header.h = (uint32_t)n;
+        band.data_size = (uint32_t)n * b->header.stride;
+        lv_layer_t layer;
+        lv_memzero(&layer, sizeof layer);
+        layer.draw_buf = &band;
+        layer.buf_area = (lv_area_t){0, y, DM_WIDTH - 1, y + n - 1};
+        layer.color_format = LV_COLOR_FORMAT_RGB565;
+        layer._clip_area = layer.phy_clip_area = layer.buf_area;
+        d->layer_head = &layer;
+        lv_refr_set_disp_refreshing(d);
+        lv_obj_redraw(&layer, root);
+        while (layer.draw_task_head) {
+            lv_draw_dispatch_wait_for_request();
+            lv_draw_dispatch();
+        }
+        d->layer_head = head;
+        lv_refr_set_disp_refreshing(refreshing);
+        dm_pace();
+    }
     return b;
 }
 

@@ -15,6 +15,8 @@
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
 #include "esp_pm.h"
+#include "esp_rom_sys.h"
+#include "content.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_lvgl_port.h"
@@ -149,8 +151,12 @@ static void copy_task(void *arg) {
         if (s.last) {
             // One buffer switch at a time: the panel must show the frame before, so that its old buffer is free.
             while (pending && frames_shown - submitted_at < 1) xSemaphoreTake(frame_done, portMAX_DELAY);
+            // One line: the driver writes the cache back for the lines of the call, with the interrupts of this core
+            // off (esp_cache_msync). The bounce fill reads through the same cache and needs no write-back.
+            esp_lcd_panel_draw_bitmap(panel, 0, 0, DM_WIDTH, 1, fb[w]);
+            // Count from after the request: a frame end between the two would else count as the switch, and the
+            // next frame would be written into the buffer on the panel.
             submitted_at = frames_shown, pending = true;
-            esp_lcd_panel_draw_bitmap(panel, 0, 0, DM_WIDTH, DM_HEIGHT, fb[w]);
             older = prev, prev = now, last_fb = w;
             w = (w + 1) % FBS;
         }
@@ -201,6 +207,8 @@ static lv_display_t *display_init(void) {
     xTaskCreatePinnedToCore(copy_task, "lcd_copy", 3072, NULL, 10, NULL, 0);
     return disp;
 }
+
+void dm_pace(void) { esp_rom_delay_us(DM_PACE_US); }
 
 void board_backlight(uint8_t level) {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, level);

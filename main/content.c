@@ -155,12 +155,14 @@ static void draw_frame(void) {
     shown = px;
     if (x1 < 0) return;
     const size_t run = (size_t)(x1 - x0 + 1) * s;
+    int lines = 0;
     for (int y = y0; y <= y1; y++) {
         uint16_t *row = pixels + (size_t)(oy + y * s) * DM_WIDTH + ox + x0 * s;
         const uint8_t *src = px + (size_t)y * w;
         for (int x = x0; x <= x1; x++)
             for (int k = 0; k < s; k++) row[(x - x0) * s + k] = pal[src[x]];
         for (int k = 1; k < s; k++) memcpy(row + (size_t)k * DM_WIDTH, row, run * 2);
+        if ((lines += s) >= DM_PACE_LINES) lines = 0, dm_pace();
     }
     lv_area_t a = {ox + x0 * s, oy + y0 * s, ox + (x1 + 1) * s - 1, oy + (y1 + 1) * s - 1};
     lv_obj_invalidate_area(canvas, &a);
@@ -275,7 +277,12 @@ int content_apply(uint8_t type, const uint8_t *p, uint32_t len) {
         pal[i] = lv_color_to_u16(lv_color_make(c[0], c[1], c[2]));
     }
     lv_obj_set_style_bg_color(root, color(im.bg), 0);
-    lv_canvas_fill_bg(canvas, color(im.bg), LV_OPA_COVER);
+    uint16_t bg = lv_color_to_u16(color(im.bg));
+    for (int y = 0; y < DM_HEIGHT; y++) {
+        for (int x = 0; x < DM_WIDTH; x++) pixels[(size_t)y * DM_WIDTH + x] = bg;
+        if (y % DM_PACE_LINES == DM_PACE_LINES - 1) dm_pace();
+    }
+    lv_obj_invalidate(canvas);
     lv_obj_remove_flag(canvas, LV_OBJ_FLAG_HIDDEN);
     if (im.frames > 1) timer = lv_timer_create(next_frame, 100, NULL);
     draw_frame();
