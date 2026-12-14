@@ -397,10 +397,13 @@ void dm_transition_dirty(uint8_t kind, float t0, float t1, dm_dirty_fn dirty, vo
         break;
     }
     case DM_FLIP_DISC:
-        for (int cy = 0; cy < ROWS; cy++)
+        // One area for each row of cells: LVGL keeps 32 areas, and redraws the full screen when there are more.
+        for (int cy = 0; cy < ROWS; cy++) {
+            int a = COLS, b = -1;
             for (int cx = 0; cx < COLS; cx++)
-                if (disc_lt(cx, cy, t0) != disc_lt(cx, cy, t1))
-                    dirty(ctx, cx * CELL, cy * CELL, cx * CELL + CELL - 1, cy * CELL + CELL - 1);
+                if (disc_lt(cx, cy, t0) != disc_lt(cx, cy, t1)) a = cx < a ? cx : a, b = cx;
+            if (b >= 0) dirty(ctx, a * CELL, cy * CELL, b * CELL + CELL - 1, cy * CELL + CELL - 1);
+        }
         break;
     case DM_FLIP_CLOCK:
         for (int c = 0; c < CARDS; c++)

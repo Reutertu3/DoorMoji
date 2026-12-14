@@ -5,6 +5,7 @@
 
 #include "proto.h"
 #include "seq.h"
+#include "config.h"
 
 // The emotes and colours of DoorMoji Studio (src/emotes.rs): 16 x 16 pixels, one character for each pixel.
 #define SIZE 16
@@ -92,15 +93,18 @@ static void image(const char *const *const *frames, const uint16_t *delays, uint
     put8((uint8_t)(adler >> 24)), put8((uint8_t)(adler >> 16)), put8((uint8_t)(adler >> 8)), put8((uint8_t)adler);
 }
 
-static void text(const char *s, uint32_t fg, uint16_t size) {
-    dm_text t = {.fg = {(uint8_t)(fg >> 16), (uint8_t)(fg >> 8), (uint8_t)fg}, .bg = {0x10, 0x10, 0x0C},
+static void text_on(const char *s, uint32_t fg, uint16_t size, uint32_t bg) {
+    dm_text t = {.fg = {(uint8_t)(fg >> 16), (uint8_t)(fg >> 8), (uint8_t)fg},
+                 .bg = {(uint8_t)(bg >> 16), (uint8_t)(bg >> 8), (uint8_t)bg},
                  .size = size, .text = s, .text_len = (uint32_t)strlen(s)};
     uint32_t len = fits ? dm_text_build(&t, data + n, sizeof data - n) : 0;
     if (!len) fits = false;
     n += len;
 }
 
-#define STEPS 4
+static void text(const char *s, uint32_t fg, uint16_t size) { text_on(s, fg, size, 0x10100C); }
+
+#define STEPS (DM_BENCH ? 8 : 4)
 static const char name[] = "Welcome";
 
 static void build(uint32_t at[STEPS]) {
@@ -112,6 +116,18 @@ static void build(uint32_t at[STEPS]) {
     static const char *const *const love[] = {heart};
     static const uint16_t still[] = {0};
     uint32_t s;
+    if (DM_BENCH) {
+        // All transitions, 1 s each; the last fade changes the full screen (another background).
+        at[0] = n, s = step(DM_IMAGE, DM_FADE, 1000, 1500), image(love, still, 1), end_step(s);
+        at[1] = n, s = step(DM_TEXT, DM_SLIDE, 1000, 1500), text("Hello!", 0xF7EDDC, 160), end_step(s);
+        at[2] = n, s = step(DM_IMAGE, DM_FLIP_DISC, 1000, 1500), image(love, still, 1), end_step(s);
+        at[3] = n, s = step(DM_TEXT, DM_DISSOLVE, 1000, 1500), text("Welcome", 0xABBD86, 140), end_step(s);
+        at[4] = n, s = step(DM_IMAGE, DM_FLIP_CLOCK, 1000, 1500), image(love, still, 1), end_step(s);
+        at[5] = n, s = step(DM_TEXT, DM_BLINDS, 1000, 1500), text("Blinds", 0xABBD86, 140), end_step(s);
+        at[6] = n, s = step(DM_TEXT, DM_FADE, 1000, 1500), text_on("Full fade", 0xF7EDDC, 140, 0x5A2A20), end_step(s);
+        at[7] = n, s = step(DM_TEXT, DM_FADE, 1000, 1500), text("Fade", 0xF7EDDC, 160), end_step(s);
+        return;
+    }
     at[0] = n, s = step(DM_IMAGE, DM_FADE, 600, 6000), image(blink, blink_ms, 2), end_step(s);
     at[1] = n, s = step(DM_TEXT, DM_SLIDE, 600, 4000), text("Hello!", 0xF7EDDC, 160), end_step(s);
     at[2] = n, s = step(DM_IMAGE, DM_FLIP_DISC, 800, 4000), image(love, still, 1), end_step(s);

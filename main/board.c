@@ -20,6 +20,7 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_async_memcpy.h"
+#include "esp_timer.h"
 #include "esp_lvgl_port.h"
 #include "config.h"
 #include "display/lv_display_private.h"
@@ -172,18 +173,30 @@ static void copy_task(void *arg) {
     int w = 1, last_fb = 0;  // the panel shows fb[0] after init
     uint32_t submitted_at = 0;
     bool pending = false;
+    uint64_t bench_at = 0, bench_copy = 0, bench_sync = 0, bench_start = 0;
+    uint32_t bench_frames = 0;
     for (;;) {
         strip s;
         xQueueReceive(strips, &s, portMAX_DELAY);
+        uint64_t t0 = DM_BENCH ? dm_now_us() : 0;
         if (s.frame) {
             // The areas that the two frames since the last use of fb[w] changed, each pixel once.
             if (older) sync_areas(fb[w], fb[last_fb], older, s.frame, prev);
             if (prev) sync_areas(fb[w], fb[last_fb], prev, s.frame, NULL);
             now = s.frame;
+            if (DM_BENCH) bench_start = t0, bench_sync += dm_now_us() - t0;
         }
+        uint64_t t1 = DM_BENCH ? dm_now_us() : 0;
         copy_strip(fb[w], (uint16_t *)s.px, lv_area_get_width(&s.area), &s.area);
+        if (DM_BENCH) bench_copy += dm_now_us() - t1;
         lv_display_flush_ready(disp);
         xSemaphoreGive(strip_done);
+        if (s.last && DM_BENCH && ++bench_frames && dm_now_us() - bench_at > 1000000) {
+            ESP_LOGI("bench", "%lu frames/s, last frame %llu us; for each frame: copy %llu us, sync %llu us",
+                     (unsigned long)bench_frames, dm_now_us() - bench_start, bench_copy / bench_frames,
+                     bench_sync / bench_frames);
+            bench_at = dm_now_us(), bench_frames = 0, bench_copy = bench_sync = 0;
+        }
         if (s.last) {
             // One buffer switch at a time: the panel must show the frame before, so that its old buffer is free.
             while (pending && frames_shown - submitted_at < 1) xSemaphoreTake(frame_done, portMAX_DELAY);
@@ -248,6 +261,8 @@ static lv_display_t *display_init(void) {
 }
 
 void dm_pace(void) { esp_rom_delay_us(DM_PACE_US); }
+
+uint64_t dm_now_us(void) { return (uint64_t)esp_timer_get_time(); }
 
 void board_backlight(uint8_t level) {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, level);

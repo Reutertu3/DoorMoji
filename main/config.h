@@ -80,4 +80,7 @@
 // The lowest CPU clock (MHz) when the CPU has nothing to do. The CPU fills the bounce buffers in an interrupt;
 // at 80 MHz it can be too slow and the picture drifts. Try 80 on the board for more power saving.
 #define DM_PM_MIN_MHZ 160
+// 1: a test build for the frame rate. The built-in sequence then has all transitions and plays at each start, and
+// the serial log shows the frames per second and the time for each transition picture (GRAPHICS.md).
+#define DM_BENCH 1
 #define DM_TOUCH_I2C_HZ 400000

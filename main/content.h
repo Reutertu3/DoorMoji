@@ -16,4 +16,6 @@ lv_obj_t *content_root(void);                              // the parent of the 
 // picture. The panel reads its lines from PSRAM too; a long write without a pause leaves it no time, and it shows
 // wrong lines (measured on the board).
 void dm_pace(void);
+// From the platform: a clock in microseconds (DM_BENCH).
+uint64_t dm_now_us(void);
 #define DM_PACE_LINES 16
