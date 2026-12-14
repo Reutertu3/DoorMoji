@@ -63,6 +63,9 @@
 // it if the picture drifts sideways; raise it only together with a larger bounce buffer.
 #define DM_PCLK_HZ (18 * 1000 * 1000)
 #define DM_BOUNCE_LINES 10
+// Lines of each of the two LVGL draw buffers in internal RAM (board.c): 1600 bytes for each line and buffer. More
+// lines draw a large change in fewer steps, but leave less internal RAM for Wi-Fi and the web server.
+#define DM_DRAW_LINES 12
 // PWM frequency of the backlight. The PWM switches the EN pin of the boost LED driver, which starts slowly: at
 // 5 kHz the screen is much too dark (test on the board). Change it if the backlight whines or flickers on camera.
 #define DM_BACKLIGHT_HZ 1000

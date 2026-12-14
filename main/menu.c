@@ -73,8 +73,10 @@ static void show_page(lv_obj_t *page, const char *heading) {
     else lv_obj_add_flag(bt_button, LV_OBJ_FLAG_HIDDEN);
 }
 
+// While the menu is open, the content below it stops: no effect, animation or sequence step is drawn under the menu.
 // Closing locks the Bluetooth page again: the next opening starts on the main page.
 static void close_menu(void) {
+    if (!lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(false), player_sleep(false);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
     show_page(page_main, "DoorMoji");
     memset(entered, 0, sizeof entered);
@@ -677,5 +679,6 @@ void menu_allow_tap(bool on) { tap_allowed = on; }
 
 void menu_open(void) {
     refresh_status();
+    if (lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(true), player_sleep(true);
     lv_obj_remove_flag(panel, LV_OBJ_FLAG_HIDDEN);
 }

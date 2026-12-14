@@ -2,8 +2,15 @@
 // Pins and timings: Doc/5.0 inches IO pin distribution.xlsx and the vendor example. They are known to work.
 #include "board.h"
 
+#include <string.h>
+
 #include "driver/i2c_master.h"
 #include "driver/ledc.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_check.h"
 #include "esp_lcd_touch_gt911.h"
 #include "esp_log.h"
@@ -12,6 +19,8 @@
 #include "esp_lcd_panel_rgb.h"
 #include "esp_lvgl_port.h"
 #include "config.h"
+#include "display/lv_display_private.h"
+#include "misc/lv_area_private.h"
 #include "proto.h"
 
 // The calibration values (DM_PCLK_HZ, DM_BOUNCE_LINES, DM_BACKLIGHT_HZ, DM_PM_MIN_MHZ) are in config.h.
@@ -48,6 +57,151 @@ static void touch_init(lv_display_t *disp) {
     ESP_LOGW("board", "touch: no GT911 found");
 }
 
+// The display path. LVGL draws strips of DM_DRAW_LINES lines into two buffers in internal RAM. A copy task on core 0
+// copies each strip into a frame buffer in PSRAM while LVGL draws the next strip on core 1. With three frame buffers
+// (shown, waiting for the vsync, being written), neither LVGL nor the copy task waits for the panel. LVGL never
+// blends in PSRAM, and writes each changed pixel there once.
+// A frame buffer must contain the full picture: before the first strip of frame N goes into its buffer (written last
+// for frame N - 3), the copy task copies the areas of frames N - 2 and N - 1 from the buffer of frame N - 1, except
+// the parts that frame N draws again.
+#define FBS 3
+#define SLOTS 4  // area lists: LVGL fills one while the copy task still uses the lists of the two frames before
+
+typedef struct {
+    lv_area_t a[LV_INV_BUF_SIZE];
+    uint32_t n;
+} frame_areas;
+
+typedef struct {
+    lv_area_t area;
+    const uint16_t *px;
+    const frame_areas *frame;  // set on the first strip of a frame
+    bool last;
+} strip;
+
+static esp_lcd_panel_handle_t panel;
+static lv_display_t *disp;
+static uint16_t *fb[FBS];
+static SemaphoreHandle_t frame_done, strip_done;
+static volatile uint32_t frames_shown;
+static QueueHandle_t strips;
+static frame_areas slots[SLOTS];
+static int slot;
+static bool in_frame;
+
+static bool IRAM_ATTR on_frame_done(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e, void *ctx) {
+    BaseType_t woken = pdFALSE;
+    frames_shown++;
+    xSemaphoreGiveFromISR(frame_done, &woken);
+    return woken == pdTRUE;
+}
+
+static void copy_area(uint16_t *dst, const uint16_t *src, int32_t src_stride_px, const lv_area_t *a) {
+    int32_t w = lv_area_get_width(a);
+    for (int32_t y = a->y1; y <= a->y2; y++, src += src_stride_px)
+        memcpy(dst + (size_t)y * DM_WIDTH + a->x1, src, (size_t)w * 2);
+}
+
+// The areas of `old` minus the areas of `skip1` and `skip2` (may be NULL), from src into dst.
+static void sync_areas(uint16_t *dst, const uint16_t *src, const frame_areas *old, const frame_areas *skip1,
+                       const frame_areas *skip2) {
+    static const frame_areas none;
+    if (!skip2) skip2 = &none;
+    for (uint32_t i = 0; i < old->n; i++) {
+        lv_area_t todo[16] = {old->a[i]};
+        int n = 1;
+        for (uint32_t j = 0; j < skip1->n + skip2->n && n; j++) {
+            const lv_area_t *cut = j < skip1->n ? &skip1->a[j] : &skip2->a[j - skip1->n];
+            lv_area_t next[16];
+            int m = 0;
+            for (int k = 0; k < n; k++) {
+                lv_area_t res[4];
+                int8_t c = lv_area_diff(res, &todo[k], cut);
+                // No room for the pieces (the areas after k need one place each): copy the area whole. Too much is
+                // safe: the strips of the new frame are written after the sync.
+                if (c < 0 || m + c + (n - k - 1) > 16) next[m++] = todo[k];
+                else
+                    for (int r = 0; r < c; r++) next[m++] = res[r];
+            }
+            memcpy(todo, next, sizeof next[0] * (size_t)m), n = m;
+        }
+        for (int k = 0; k < n; k++) copy_area(dst, src + (size_t)todo[k].y1 * DM_WIDTH + todo[k].x1, DM_WIDTH, &todo[k]);
+    }
+}
+
+static void copy_task(void *arg) {
+    const frame_areas *older = NULL, *prev = NULL, *now = NULL;
+    int w = 1, last_fb = 0;  // the panel shows fb[0] after init
+    uint32_t submitted_at = 0;
+    bool pending = false;
+    for (;;) {
+        strip s;
+        xQueueReceive(strips, &s, portMAX_DELAY);
+        if (s.frame) {
+            // The areas that the two frames since the last use of fb[w] changed, each pixel once.
+            if (older) sync_areas(fb[w], fb[last_fb], older, s.frame, prev);
+            if (prev) sync_areas(fb[w], fb[last_fb], prev, s.frame, NULL);
+            now = s.frame;
+        }
+        copy_area(fb[w], s.px, lv_area_get_width(&s.area), &s.area);
+        lv_display_flush_ready(disp);
+        xSemaphoreGive(strip_done);
+        if (s.last) {
+            // One buffer switch at a time: the panel must show the frame before, so that its old buffer is free.
+            while (pending && frames_shown - submitted_at < 1) xSemaphoreTake(frame_done, portMAX_DELAY);
+            submitted_at = frames_shown, pending = true;
+            esp_lcd_panel_draw_bitmap(panel, 0, 0, DM_WIDTH, DM_HEIGHT, fb[w]);
+            older = prev, prev = now, last_fb = w;
+            w = (w + 1) % FBS;
+        }
+    }
+}
+
+static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
+    strip s = {.area = *a, .px = (const uint16_t *)px, .last = lv_display_flush_is_last(d)};
+    if (!in_frame) {
+        frame_areas *f = &slots[slot = (slot + 1) % SLOTS];
+        f->n = 0;
+        for (uint32_t i = 0; i < d->inv_p; i++)
+            if (!d->inv_area_joined[i]) f->a[f->n++] = d->inv_areas[i];
+        s.frame = f, in_frame = true;
+    }
+    if (s.last) in_frame = false;
+    xQueueSend(strips, &s, portMAX_DELAY);
+}
+
+static void flush_wait(lv_display_t *d) {
+    while (d->flushing) xSemaphoreTake(strip_done, portMAX_DELAY);
+}
+
+// A change from another task (content, menu) wakes the LVGL task, which can sleep up to 500 ms.
+static void on_invalidate(lv_event_t *e) { lvgl_port_task_wake(LVGL_PORT_EVENT_DISPLAY, NULL); }
+
+static lv_display_t *display_init(void) {
+    void *f[FBS];
+    ESP_ERROR_CHECK(esp_lcd_rgb_panel_get_frame_buffer(panel, FBS, &f[0], &f[1], &f[2]));
+    for (int i = 0; i < FBS; i++) fb[i] = f[i];
+    frame_done = xSemaphoreCreateBinary();
+    strip_done = xSemaphoreCreateBinary();
+    strips = xQueueCreate(1, sizeof(strip));
+    const esp_lcd_rgb_panel_event_callbacks_t cbs = {.on_frame_buf_complete = on_frame_done};
+    ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, NULL));
+    size_t size = (size_t)DM_WIDTH * DM_DRAW_LINES * 2;
+    void *buf1 = heap_caps_aligned_alloc(4, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void *buf2 = heap_caps_aligned_alloc(4, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    assert(buf1 && buf2);
+    lvgl_port_lock(0);
+    disp = lv_display_create(DM_WIDTH, DM_HEIGHT);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(disp, buf1, buf2, size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(disp, flush);
+    lv_display_set_flush_wait_cb(disp, flush_wait);
+    lv_display_add_event_cb(disp, on_invalidate, LV_EVENT_INVALIDATE_AREA, NULL);
+    lvgl_port_unlock();
+    xTaskCreatePinnedToCore(copy_task, "lcd_copy", 3072, NULL, 10, NULL, 0);
+    return disp;
+}
+
 void board_backlight(uint8_t level) {
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, level);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
@@ -65,7 +219,7 @@ void board_init(uint8_t brightness) {
 
     esp_lcd_rgb_panel_config_t cfg = {
         .data_width = 16,
-        .num_fbs = 2,
+        .num_fbs = FBS,
         .bounce_buffer_size_px = DM_BOUNCE_LINES * DM_WIDTH,
         .clk_src = LCD_CLK_SRC_DEFAULT,
         .disp_gpio_num = -1,
@@ -89,7 +243,6 @@ void board_init(uint8_t brightness) {
         },
         .flags.fb_in_psram = true,
     };
-    esp_lcd_panel_handle_t panel;
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&cfg, &panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
@@ -98,17 +251,6 @@ void board_init(uint8_t brightness) {
     port.task_affinity = 1;  // core 0 has Bluetooth
     port.task_stack = 8192;
     ESP_ERROR_CHECK(lvgl_port_init(&port));
-    // The two frame buffers of the panel are the LVGL buffers: no tearing in animations.
-    lvgl_port_display_cfg_t disp = {
-        .panel_handle = panel,
-        .buffer_size = DM_WIDTH * DM_HEIGHT,
-        .double_buffer = true,
-        .hres = DM_WIDTH,
-        .vres = DM_HEIGHT,
-        .color_format = LV_COLOR_FORMAT_RGB565,
-        .flags = {.buff_spiram = true, .direct_mode = true},
-    };
-    lvgl_port_display_rgb_cfg_t rgb = {.flags = {.bb_mode = true, .avoid_tearing = true}};
-    touch_init(lvgl_port_add_disp_rgb(&disp, &rgb));
+    touch_init(display_init());
     board_backlight(brightness);
 }

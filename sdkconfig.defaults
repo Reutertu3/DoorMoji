@@ -9,7 +9,9 @@ CONFIG_FREERTOS_HZ=1000
 # Speed: 240 MHz under load, and the cache setup that Espressif gives for RGB panels (more PSRAM bandwidth for the
 # panel DMA and for drawing). Power: board_init lowers the CPU clock when it has nothing to do (DFS).
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
-CONFIG_ESP32S3_DATA_CACHE_64KB=y
+# LVGL draws in internal RAM (board.c): a 32 KB data cache gives the same speed as 64 KB and leaves 32 KB of SRAM
+# for the draw buffers (test on the board).
+CONFIG_ESP32S3_DATA_CACHE_32KB=y
 # The code runs from PSRAM: LVGL draws each area with much code, and 16 KB of instruction cache gave
 # 0.7 ms for each area (test on the board).
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y

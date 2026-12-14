@@ -123,37 +123,44 @@ The effects step 30 times per second. The display can show each step only when i
 panel frame (24 ms at 18 MHz). The panel changes the picture only at the start of a panel frame, so a frame that
 needs 25 ms takes two panel frames (48 ms, about 21 frames per second).
 
+How the display draws (`main/board.c`):
+
+1. LVGL draws each changed area in strips of `DM_DRAW_LINES` lines. The two strip buffers are in internal RAM, so
+   LVGL does not read or write PSRAM.
+2. A copy task on the other CPU core copies each strip into one of three frame buffers (768 KB each) in PSRAM.
+   LVGL draws the next strip at the same time.
+3. Before the first strip of a frame, the copy task copies the areas of the two frames before from the newest
+   frame buffer. The areas of the new frame are not copied, because the strips write them.
+4. After the last strip, the panel shows the frame buffer at the start of the next panel frame. With three frame
+   buffers, LVGL does not wait for the panel.
+
+While the touch menu is open, the content and the sequence below it stop.
+
 Measured on the board, with a 120 px text below the effect:
 
-| Effect | Frames per second | Draw time | Of it: copy between the two frame buffers | Background | Text | Particles |
-| --- | --- | --- | --- | --- | --- | --- |
-| Fireworks, amount 6 | 28 | 3.3 ms | 0.4 ms | 0.6 ms | 0.8 ms | 0.9 ms |
-| Sparkle, amount 6 | 28 | 5.7 ms | 0.6 ms | 1.1 ms | 0.9 ms | 1.4 ms |
-| New Year | 28 | 7.7 ms | 0.8 ms | 1.4 ms | 1.5 ms | 2.0 ms |
-| Fairy lights, amount 6 | 28 | 13.3 ms | 0.7 ms | 1.4 ms | 0 ms | 10.3 ms |
-| Snow, amount 6 | 21 | 24.6 ms | 7.6 ms | 6.0 ms | 4.2 ms | 2.4 ms |
-| Christmas | 21 | 32.4 ms | 5.6 ms | 5.8 ms | 2.9 ms | 13.8 ms |
-| All four at amount 10 | 12 | 66.7 ms | 9.1 ms | 17.8 ms | 5.7 ms | 29.5 ms |
+| Effect | Frames per second (two frame buffers, LVGL in PSRAM) | Frames per second (now) |
+| --- | --- | --- |
+| Snow, amount 6 | 21.3 | 28.7 |
+| Christmas | 21.0 | 26.3 |
+| Fireworks, sparkle, New Year | 28 | 28.5 |
+| Fairy lights, amount 6 | 27.7 | 28.7 |
+| All four at amount 10 | 12.0 | 13.0 |
 
-The limit is the work of the CPU in the frame buffers. The two frame buffers (768 KB each) are in PSRAM. Each
-pixel that LVGL writes goes through the data cache: the cache first reads the 64-byte line from PSRAM, then
-writes it back. A plain fill gets about 25 MB/s (80 ns for each pixel). Snow changes many small areas in each
-frame: LVGL fills the background of each area again, draws the text in it again, and copies the areas of the
-frame before into the other frame buffer.
+The limit is now the work of LVGL for each area and each object: the code runs from PSRAM, and the particles of
+many effects are many small areas. The CPU writes to PSRAM at about 25 MB/s through the data cache, so the copy
+task needs about 1 ms for each 25 KB that changed.
 
 These tests show what is not the limit:
 
 | Test | Result |
 | --- | --- |
-| Pixel clock 14 MHz instead of 18 MHz (22 % less PSRAM traffic for the panel) | Draw time 2 to 4 % shorter. Christmas becomes slower (16 frames per second), because a panel frame is then 31 ms. |
-| No bounce buffers (the panel reads PSRAM directly, the CPU copies nothing) | Draw time the same. The picture loses its sync and moves. |
-| SIMD (PIE) fill and copy of esp_lvgl_port | Draw time 5 to 13 % shorter, frames per second the same. It stays on, because it costs no RAM. |
+| Pixel clock 14 MHz instead of 18 MHz (22 % less PSRAM traffic for the panel) | Draw time 2 to 4 % shorter. A panel frame is then 31 ms, so the frames per second decrease. |
+| No bounce buffers | The picture loses its sync and moves. |
+| SIMD (PIE) fill and copy of esp_lvgl_port | Draw time 5 to 13 % shorter. It stays on, because it costs no RAM. |
 | CPU frequency locked at 240 MHz | No change. |
-| 12 or 96 dirty areas instead of 24 | No improvement. |
-| Instruction cache 32 KB instead of 16 KB | Faster: the code runs from PSRAM, and LVGL uses much code for each area. It stays on. |
-
-The PSRAM bus is shared by the panel, the CPU and the code. But the panel traffic is a small part: the time goes
-to the latency of each cache line that the CPU reads from PSRAM and writes back to it.
+| 6 lines in each strip instead of 12 | A little slower. |
+| Data cache 64 KB instead of 32 KB | No change. The 32 KB go to the strip buffers. |
+| Instruction cache 32 KB instead of 16 KB | Faster: the code runs from PSRAM. It stays on. |
 
 ## Structure
 
@@ -161,7 +168,7 @@ to the latency of each cache line that the CPU reads from PSRAM and writes back 
 | --- | --- |
 | `main/config.h` | Settings to change before the build: name, pairing window, PIN, quick statuses, timings |
 | `main/main.c` | Start, message queue, persistent storage (flash partitions `content` and `sequence`, NVS) |
-| `main/board.c` | RGB panel, LVGL (esp_lvgl_port), backlight |
+| `main/board.c` | RGB panel, the draw path (strips, copy task, three frame buffers), LVGL (esp_lvgl_port), backlight |
 | `main/ble.c` | NimBLE GATT server, pairing |
 | `main/proto.c` | Frame parser, CRC-32, text and image decoder. No platform code. |
 | `main/content.c` | The screen content (LVGL 9). No platform code. |
@@ -280,6 +287,7 @@ These values depend on the hardware. Change them in `main/config.h` if necessary
 | --- | --- | --- |
 | `DM_PCLK_HZ` | 18 MHz | The picture moves sideways or flickers: decrease it. |
 | `DM_BOUNCE_LINES` | 10 | Increase it together with `DM_PCLK_HZ`. Do not set 0: the picture then moves when the PSRAM is busy. |
+| `DM_DRAW_LINES` | 12 | Lines of each strip buffer in internal RAM. More lines need less steps, but leave less RAM for Wi-Fi. |
 | `DM_BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise or flickers on a camera. |
 | `DM_PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
 
