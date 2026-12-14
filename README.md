@@ -223,6 +223,9 @@ These tests show what is not the limit:
 
 ## Build and flash
 
+Each release on GitHub has the built firmware (`doormoji-vX.Y.Z.zip`) with flash instructions. The workflow
+`.github/workflows/firmware.yml` makes it from a tag `v*`. Changes are in [CHANGELOG.md](CHANGELOG.md).
+
 You need ESP-IDF 6.0 or later. The firmware is tested with 6.2-beta1, installed with EIM (ESP-IDF Installation
 Manager), so that the ESP-IDF extension of VS Code finds it.
 

@@ -1,0 +1,128 @@
+# Builds the firmware on each push and pull request. A tag v* also makes a GitHub release with the firmware files and
+# the section of the version from CHANGELOG.md. To make a release for a tag that exists: Actions, Firmware, "Run
+# workflow" with the tag.
+#
+# DoorMoji Studio for the browser comes from the last v* tag of DoorMoji Studio (input "studio" to select a tag).
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Firmware tag to build and release (empty: build only)"
+        required: false
+      studio:
+        description: "DoorMoji Studio tag (empty: the last v* tag)"
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+
+jobs:
+  studio-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Reutertu3/DoorMoji_Studio
+          fetch-depth: 0
+
+      - name: Select the Studio version
+        run: |
+          ref="${{ inputs.studio }}"
+          [ -n "$ref" ] || ref=$(git tag -l 'v*' --sort=-v:refname | head -1)
+          git checkout -q "$ref"
+          echo "Studio $ref"
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: |
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$v" --locked
+          ./web.sh studio-web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-web
+          path: studio-web
+
+  firmware:
+    needs: studio-web
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.2-beta1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio-web
+          path: studio-web
+
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build merge-bin 2>&1 | tee build.log
+          ! grep -E '/main/.*warning:' build.log
+
+      - name: Package
+        shell: bash
+        run: |
+          name=doormoji-${TAG:-${GITHUB_SHA::7}}
+          mkdir -p "dist/$name"
+          cd build
+          cp --parents bootloader/bootloader.bin partition_table/partition-table.bin doormoji.bin studio.bin \
+              flash_args "../dist/$name/"
+          cp merged-binary.bin "../dist/$name/doormoji-full.bin"
+          cd ../dist && python3 -m zipfile -c "$name.zip" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/*.zip
+
+  release:
+    needs: firmware
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The section "## X.Y.Z ..." of CHANGELOG.md, up to the next section.
+          awk -v v="## ${TAG#v} " 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          cat >> notes.md <<'EOF'
+
+          ### Flash
+
+          Unzip, then in the folder:
+
+          - First installation (erases the settings, the content and the paired phones):
+            `esptool --chip esp32s3 write-flash 0x0 doormoji-full.bin`
+          - Update (keeps them): `esptool --chip esp32s3 -b 460800 write-flash @flash_args`
+          EOF
+          gh release create "$TAG" *.zip --title "DoorMoji $TAG" --notes-file notes.md
