@@ -58,6 +58,9 @@ void dm_transition(uint8_t kind, const uint16_t *from, const uint16_t *to, uint1
 // The smallest box {x0, y0, x1, y1} that holds all pixels where a and b (DM_WIDTH x DM_HEIGHT) are different. Returns
 // false if a and b are the same. Fade, Dissolve and Blinds keep each pixel at its place: outside the box they change
 // nothing.
+// Set by the platform: a Fade of n8 groups of 8 pixels with 16-byte aligned o, f and g, a 0 to 32 (SIMD on the
+// ESP32-S3). NULL: plain C.
+extern void (*dm_fade8)(uint16_t *o, const uint16_t *f, const uint16_t *g, int n8, unsigned a);
 bool dm_diff_box(const uint16_t *a, const uint16_t *b, int box[4]);
 // The areas that change from t0 to t1 (the areas that dm_transition writes).
 void dm_transition_dirty(uint8_t kind, float t0, float t1, dm_dirty_fn dirty, void *ctx);

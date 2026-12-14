@@ -24,7 +24,7 @@ measure again.
 
 | Transition | 0.2.1 | 0.2.2 | 0.2.3 | Limit |
 | :--- | ---: | ---: | ---: | :--- |
-| Fade | 8 to 10 | 27 | 27 | Only the changed box. With two different full-screen pictures: 14 (PSRAM). |
+| Fade | 8 to 10 | 27 | 27 | Only the changed box. With two different full-screen pictures: 17 since 0.2.4 (before: 14); PSRAM. |
 | Slide | 20 | 22 | 22 | PSRAM: a full screen to read and to write for each picture. |
 | Flip clock | 15 | 15 | 25 | Only the rows of the turning flaps. |
 | Flip disc | 11 | 11 | 16 | Only the rows of cells where discs turn. |
@@ -157,6 +157,36 @@ These ideas do not help:
 | DMA reads of the pictures into internal RAM | The bus is the limit (see the first row), so a DMA cannot read faster than the cache. |
 | Pixels at scan-out, as [Jet](https://github.com/CubeCoders/Jet) does | The RGB driver calls `on_bounce_empty` only without frame buffers. The interrupt must then make each line in time: about 384 000 pixels in each panel frame of 24 ms. A Fade cannot blend that fast, and all other drawing would need a new path. |
 | Dissolve with fewer areas | Each picture turns about 50 random cells. A smaller list of areas covers almost the full screen. A pattern with fewer areas would change the look of Dissolve. |
+
+### Third round (0.2.4): SIMD
+
+[Vector](https://github.com/dracir9/Vector), a vector library for the ESP32-S3, is fast because of hand-written
+assembly with the SIMD instructions of the ESP32-S3 (PIE: 128-bit registers, 8 lanes of 16 bits). SIMD helps only
+where the CPU is the limit. A test showed where:
+
+| Test (full-screen Fade) | Time for each picture |
+| :--- | ---: |
+| Blend in C | 54 ms |
+| Only the memory: `f ^ g` in place of the blend | 38 to 40 ms |
+| Blend with SIMD (`main/fade_s3.S`) | 37 to 38 ms |
+
+The SIMD blend makes 8 pixels in each step. It takes the three channels out of the 16-bit lanes with 32-bit shifts
+and masks, and calculates `c = cf + (((cg - cf) * a) >> 5)` for each channel. A full-screen Fade now shows 17
+pictures per second in place of 14. Its limit is now PSRAM.
+
+- `seq.c` stays free of ESP-IDF: it calls the SIMD part through the pointer `dm_fade8`, which only the board sets.
+  The simulator uses the C blend. The two can be different by 1 in a channel.
+- At the start, `fade_simd_init` in `board.c` compares the SIMD blend with its formula in C. If one pixel is
+  different, the firmware uses the C blend.
+- The SIMD loads and stores need 16-byte alignment: `LV_DRAW_BUF_ALIGN` is 16 (`sdkconfig.defaults` and
+  `sim/lv_conf.h`), and the strip buffers are 16-byte aligned. A row with another alignment uses the C blend.
+
+SIMD does not help the other parts:
+
+- The colour table and the discs of Flip disc read from addresses that each pixel calculates. SIMD has no such load.
+- The copies and Slide wait for PSRAM.
+- Flip clock could use the SIMD blend for the shade of the cards. It shows 25 pictures per second already, near the
+  limit of the frame timer (30).
 
 The panel driver fills each bounce buffer with a CPU copy from PSRAM in an interrupt, and preloads the next block
 into the cache. This work is on the first CPU core, together with the copy task.

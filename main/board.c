@@ -26,6 +26,7 @@
 #include "display/lv_display_private.h"
 #include "misc/lv_area_private.h"
 #include "proto.h"
+#include "seq.h"
 
 // The calibration values (DM_PCLK_HZ, DM_BOUNCE_LINES, DM_BACKLIGHT_HZ, DM_PM_MIN_MHZ) are in config.h.
 #define PIN_BACKLIGHT 2
@@ -245,8 +246,9 @@ static lv_display_t *display_init(void) {
     const esp_lcd_rgb_panel_event_callbacks_t cbs = {.on_frame_buf_complete = on_frame_done};
     ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, NULL));
     size_t size = (size_t)DM_WIDTH * DM_DRAW_LINES * 2;
-    void *buf1 = heap_caps_aligned_alloc(4, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    void *buf2 = heap_caps_aligned_alloc(4, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    // 16 bytes: the SIMD loads and stores of dm_fade8_s3
+    void *buf1 = heap_caps_aligned_alloc(16, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    void *buf2 = heap_caps_aligned_alloc(16, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     assert(buf1 && buf2);
     lvgl_port_lock(0);
     disp = lv_display_create(DM_WIDTH, DM_HEIGHT);
@@ -258,6 +260,35 @@ static lv_display_t *display_init(void) {
     lvgl_port_unlock();
     xTaskCreatePinnedToCore(copy_task, "lcd_copy", 3072, NULL, 10, NULL, 0);
     return disp;
+}
+
+void dm_fade8_s3(uint16_t *o, const uint16_t *f, const uint16_t *g, int n8, unsigned a);
+
+// The SIMD fade only if it gives the same pixels as its formula in C, for some alpha values and random pixels.
+static void fade_simd_init(void) {
+    static uint16_t f[64] __attribute__((aligned(16))), g[64] __attribute__((aligned(16))),
+        o[64] __attribute__((aligned(16)));
+    uint32_t r = 12345;
+    for (int i = 0; i < 64; i++) r = r * 1103515245u + 12345u, f[i] = (uint16_t)(r >> 8), g[i] = (uint16_t)(r >> 16);
+    static const unsigned alphas[] = {0, 1, 7, 16, 31, 32};
+    for (int k = 0; k < 6; k++) {
+        unsigned a = alphas[k];
+        dm_fade8_s3(o, f, g, 8, a);
+        for (int i = 0; i < 64; i++) {
+            int c[3], sh[3] = {0, 5, 11}, mk[3] = {31, 63, 31};
+            for (int j = 0; j < 3; j++) {
+                int cf = f[i] >> sh[j] & mk[j], cg = g[i] >> sh[j] & mk[j];
+                c[j] = cf + (((cg - cf) * (int)a) >> 5);
+            }
+            if (o[i] != (uint16_t)(c[0] | c[1] << 5 | c[2] << 11)) {
+                ESP_LOGW("board", "SIMD fade off: pixel %d, alpha %u: %04x, not %04x", i, a, o[i],
+                         c[0] | c[1] << 5 | c[2] << 11);
+                return;
+            }
+        }
+    }
+    dm_fade8 = dm_fade8_s3;
+    ESP_LOGI("board", "SIMD fade on");
 }
 
 void dm_pace(void) { esp_rom_delay_us(DM_PACE_US); }
@@ -313,6 +344,7 @@ void board_init(uint8_t brightness) {
     port.task_affinity = 1;  // core 0 has Bluetooth
     port.task_stack = 8192;
     ESP_ERROR_CHECK(lvgl_port_init(&port));
+    fade_simd_init();
     touch_init(display_init());
     board_backlight(brightness);
 }
