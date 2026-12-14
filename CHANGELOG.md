@@ -2,6 +2,14 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## Unreleased
+
+### Added
+
+- **Experimental build with PSRAM at 120 MHz.** Each release also has `doormoji-vX.Y.Z-psram120.zip`. The
+  transitions are 25 to 40 % faster (Slide: 28 pictures per second in place of 22). The firmware can crash when
+  the temperature changes by approximately 20 °C after the start. [GRAPHICS.md](GRAPHICS.md) has the details.
+
 ## 0.2.5 (2026-12-14)
 
 Use it with DoorMoji Studio 0.5.3 or later: its preview has the same Slide.

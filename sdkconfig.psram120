@@ -1,0 +1,14 @@
+# Experimental build: octal PSRAM at 120 MHz. Use with sdkconfig.defaults (see README.md, "Build").
+#
+# - Flash and PSRAM share the MSPI core clock (240 MHz). ESP-IDF has no tuning table for flash 80 MHz with
+#   PSRAM 120 MHz, so the flash also runs at 120 MHz.
+# - The flash of the JC8048W550 (Puya PY25Q128HA, ID 0x852018) is rated 104 MHz for EBh with 6 dummy cycles.
+#   ESP-IDF has no high performance mode for it. The boot tuning of the MSPI timing checks the reads.
+# - ESP-IDF permits SPIRAM_TIMING_TUNING_POINT_VIA_TEMPERATURE_SENSOR only with GigaDevice or XMC flash. Without
+#   it, the PSRAM timing is set once at start. A temperature change of approximately 20 °C after the start can
+#   cause random crashes.
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM_SPEED_120M=y
+CONFIG_ESPTOOLPY_FLASHFREQ_120M=y
+CONFIG_SPI_FLASH_HPM_ENA=y
+CONFIG_SPI_FLASH_HPM_DC_DISABLE=y
