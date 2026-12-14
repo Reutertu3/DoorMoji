@@ -226,7 +226,9 @@ Why the build is experimental:
   dummy cycles; 120 MHz needs 10 (the DC bit). ESP-IDF has no high performance mode for this flash, so it keeps 6.
   The code runs from PSRAM, so the firmware reads the flash only at the start and for the stored content.
 
-Test status: 10 minutes at room temperature without errors or visible tearing.
+Test status: 10 minutes at room temperature, then 20 minutes from a cold start (board off until cool) to warm: no
+reset, no error, no visible tearing, and the same speed at the end as at the start. Not tested: a change of more
+than approximately 20 °C after the start.
 
 ## Power
 
