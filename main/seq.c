@@ -397,15 +397,33 @@ void dm_transition_dirty(uint8_t kind, float t0, float t1, dm_dirty_fn dirty, vo
         break;
     }
     case DM_FLIP_DISC:
-        for (int cy = 0; cy < ROWS; cy++)
+        // One area for each row of cells: LVGL keeps 32 areas, and redraws the full screen when there are more.
+        for (int cy = 0; cy < ROWS; cy++) {
+            int a = COLS, b = -1;
             for (int cx = 0; cx < COLS; cx++)
-                if (disc_lt(cx, cy, t0) != disc_lt(cx, cy, t1))
-                    dirty(ctx, cx * CELL, cy * CELL, cx * CELL + CELL - 1, cy * CELL + CELL - 1);
+                if (disc_lt(cx, cy, t0) != disc_lt(cx, cy, t1)) a = cx < a ? cx : a, b = cx;
+            if (b >= 0) dirty(ctx, a * CELL, cy * CELL, b * CELL + CELL - 1, cy * CELL + CELL - 1);
+        }
         break;
     case DM_FLIP_CLOCK:
-        for (int c = 0; c < CARDS; c++)
+        for (int c = 0; c < CARDS; c++) {
+            float a = card_lt(c, t0), b = card_lt(c, t1);
             // The first picture also draws the lines between the cards.
-            if (t0 <= 0 || card_lt(c, t0) != card_lt(c, t1)) dirty(ctx, c * CARD, 0, c * CARD + CARD - 1, H - 1);
+            if (t0 <= 0) dirty(ctx, c * CARD, 0, c * CARD + CARD - 1, H - 1);
+            else if (a != b) {
+                // Only the rows of the flap at t0 and at t1 change: the top half before the middle of the turn, the
+                // bottom half after it.
+                int y0 = H / 2, y1 = H / 2;
+                float lt[2] = {a, b};
+                for (int i = 0; i < 2; i++) {
+                    float k = cosf(PI_F * lt[i]);
+                    int top = (int)(H / 2 - H / 2 * k) - 1, bottom = (int)(H / 2 - (H - H / 2) * k) + 1;
+                    if (lt[i] < 0.5f) y0 = top < y0 ? top : y0;
+                    else y1 = bottom > y1 ? bottom : y1;
+                }
+                dirty(ctx, c * CARD, y0 < 0 ? 0 : y0, c * CARD + CARD - 1, y1 > H - 1 ? H - 1 : y1);
+            }
+        }
         break;
     }
 }

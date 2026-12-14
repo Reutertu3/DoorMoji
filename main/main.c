@@ -342,7 +342,7 @@ void app_main(void) {
     int r = player_start(esp_random());
     lvgl_port_unlock();
     // No content from the app yet (first start): the built-in sequence plays until the app sends something.
-    if (r != DM_OK && !store_load() && seq_part) {
+    if ((DM_BENCH || (r != DM_OK && !store_load())) && seq_part) {
         r = dm_demo_install();
         lvgl_port_lock(0);
         if (r == DM_OK) r = player_start(esp_random());

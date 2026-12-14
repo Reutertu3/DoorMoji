@@ -9,6 +9,7 @@
 #include "src/lvgl_private.h"
 #include "proto.h"
 #include "seq.h"
+#include "config.h"
 
 #define FRAME_MS 33     // up to 30 pictures per second in a transition
 
@@ -28,6 +29,8 @@ static uint8_t kind;
 static float shown_t;
 static bool clip;    // Fade, Dissolve, Blinds: only the box where the two pictures are different changes
 static int box[4];
+static uint32_t bench_pictures;
+static uint64_t bench_us;
 
 static void free_buffers(void) {
     lv_draw_buf_t **b[] = {&from, &to};
@@ -65,6 +68,11 @@ static void on_frame(lv_timer_t *t) {
     // The last picture (the new screen) is on the panel, and the content below is the same picture: the overlay goes
     // without a full redraw of the screen.
     if (shown_t >= 1) {
+        if (DM_BENCH)
+            printf("bench: transition %u, %lu pictures in %lu ms, %lu us to draw each\n", kind,
+                   (unsigned long)bench_pictures, (unsigned long)lv_tick_elaps(started),
+                   (unsigned long)(bench_us / (bench_pictures ? bench_pictures : 1)));
+        bench_pictures = 0, bench_us = 0;
         lv_display_enable_invalidation(NULL, false);
         end_transition();
         lv_display_enable_invalidation(NULL, true);
@@ -75,6 +83,7 @@ static void on_frame(lv_timer_t *t) {
     if (v > shown_t) {
         float t0 = shown_t;
         shown_t = v;
+        bench_pictures++;
         dm_transition_dirty(kind, t0, v, invalidate, overlay);
     }
 }
@@ -93,8 +102,10 @@ static void on_overlay(lv_event_t *e) {
     uint32_t stride = layer->draw_buf->header.stride / 2;
     uint16_t *dst = (uint16_t *)layer->draw_buf->data + (size_t)(a.y1 - layer->buf_area.y1) * stride +
                     (a.x1 - layer->buf_area.x1);
+    uint64_t t0 = DM_BENCH ? dm_now_us() : 0;
     dm_transition_area(kind, (const uint16_t *)from->data, (const uint16_t *)to->data, shown_t, dst, (int)stride,
                        a.x1, a.y1, a.x2, a.y2);
+    if (DM_BENCH) bench_us += dm_now_us() - t0;
 }
 
 // The picture of the content, drawn in bands with a pause after each. lv_snapshot_take clears the full picture and
