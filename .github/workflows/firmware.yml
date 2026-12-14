@@ -135,7 +135,15 @@ jobs:
             `esptool --chip esp32s3 write-flash 0x0 doormoji-full.bin`
           - Update (keeps them): `esptool --chip esp32s3 -b 460800 write-flash @flash_args`
 
-          `doormoji-*-psram120.zip` is experimental: PSRAM and flash at 120 MHz, faster transitions. It can crash
-          when the temperature changes by approximately 20 °C after the start. See GRAPHICS.md.
+          ### Experimental build
+
+          > [!WARNING]
+          > `doormoji-*-psram120.zip` is **experimental**. Use `doormoji-vX.Y.Z.zip` for a display at the door.
+          >
+          > It runs PSRAM and flash at 120 MHz: the transitions are 25 to 40 % faster. But Espressif does not
+          > support this speed for this board, and the firmware can crash at random when the temperature changes
+          > by approximately 20 °C after the start. The flash runs above its rated speed. The Status page shows
+          > the version with `-psram120`. The reasons and the measurements are in
+          > [GRAPHICS.md](https://github.com/Reutertu3/DoorMoji/blob/main/GRAPHICS.md#fourth-round-psram-at-120-mhz).
           EOF
           gh release create "$TAG" *.zip --title "DoorMoji $TAG" --notes-file notes.md

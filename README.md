@@ -68,6 +68,7 @@ The display keeps all content and settings after a power cycle.
 
 1. Get a **Guition JC8048W550** board. See [Hardware](#hardware).
 2. Download `doormoji-vX.Y.Z.zip` from the [releases](https://github.com/Reutertu3/DoorMoji/releases).
+   `doormoji-vX.Y.Z-psram120.zip` is an experimental, faster build: see "Build".
 3. Flash the firmware over USB. The zip file has the instructions.
 4. Install [DoorMoji Studio](https://github.com/Reutertu3/DoorMoji_Studio/releases) on your Android phone.
 5. In the app, push **Connect**.
