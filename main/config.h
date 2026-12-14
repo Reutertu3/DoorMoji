@@ -82,5 +82,5 @@
 #define DM_PM_MIN_MHZ 160
 // 1: a test build for the frame rate. The built-in sequence then has all transitions and plays at each start, and
 // the serial log shows the frames per second and the time for each transition picture (GRAPHICS.md).
-#define DM_BENCH 1
+#define DM_BENCH 0
 #define DM_TOUCH_I2C_HZ 400000

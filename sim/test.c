@@ -334,6 +334,21 @@ static void mark(void *ctx, int x0, int y0, int x1, int y1) {
 }
 static void ignore(void *ctx, int x0, int y0, int x1, int y1) { (void)ctx, (void)x0, (void)y0, (void)x1, (void)y1; }
 
+// Each changed pixel is in a marked area, also for pictures with detail: a flap or a disc shows other rows.
+static void transition_dirty_tests(void) {
+    for (int i = 0; i < PX; i++) from_px[i] = (uint16_t)(i * 2654435761u >> 16), to_px[i] = (uint16_t)(i * 40503u);
+    for (uint8_t kind = 0; kind < DM_TRANSITIONS; kind++) {
+        memcpy(out_px, from_px, sizeof out_px);
+        for (int k = 1; k <= 20; k++) {
+            memcpy(prev_px, out_px, sizeof out_px);
+            memset(dirty_mask, 0, sizeof dirty_mask);
+            dm_transition(kind, from_px, to_px, out_px, (k - 1) / 20.0f, k / 20.0f, mark, NULL);
+            for (int i = 0; i < PX; i++) assert(out_px[i] == prev_px[i] || dirty_mask[i]);
+        }
+        assert(!memcmp(out_px, to_px, sizeof out_px));
+    }
+}
+
 static void transition_tests(void) {
     int box[4];
     for (int i = 0; i < PX; i++) from_px[i] = to_px[i] = 0x1234;
@@ -701,6 +716,7 @@ int main(void) {
     demo_tests();
     effect_tests();
     transition_tests();
+    transition_dirty_tests();
     puts("proto-test: all tests pass");
     return 0;
 }

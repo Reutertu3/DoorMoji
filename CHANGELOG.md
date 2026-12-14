@@ -2,6 +2,15 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.3 (2026-12-14)
+
+### Changed
+
+- **Faster Flip clock and Flip disc.** Flip clock shows up to 25 pictures per second (before: 15), Flip disc 16
+  (before: 11). They redraw only the rows that change. [GRAPHICS.md](GRAPHICS.md) has the measurements, also of the
+  ideas that did not help.
+- `DM_BENCH` in `main/config.h` makes a test build that logs the frame rate of each transition.
+
 ## 0.2.2 (2026-12-14)
 
 ### Changed

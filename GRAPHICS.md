@@ -19,16 +19,17 @@ Measured on the board, with a text of 120 px below the effect:
 | Fairy lights, amount 6 | 28.7 |
 
 Transitions, in pictures per second. Measured on the board with a transition time of 1 s. The content changes
-between a text and an emote of 16 × 16 pixels on the same background.
+between a text and an emote of 16 × 16 pixels on the same background. Set `DM_BENCH` to 1 in `main/config.h` to
+measure again.
 
-| Transition | 0.2.1 | 0.2.2 | Limit |
-| :--- | ---: | ---: | :--- |
-| Fade | 8 to 10 | 27 | Only the changed box. With two different full-screen pictures: about 14. |
-| Slide | 20 | 22 | PSRAM: a full screen to read and to write for each picture. |
-| Flip clock | 15 | 15 | PSRAM and the shading of the cards. |
-| Flip disc | 11 | 11 | PSRAM: the discs read the two pictures in small pieces. |
-| Dissolve | 18 | 18 | PSRAM: the cells read the two pictures in small pieces. |
-| Blinds | 20 | 28 | The frame timer (33 ms). |
+| Transition | 0.2.1 | 0.2.2 | 0.2.3 | Limit |
+| :--- | ---: | ---: | ---: | :--- |
+| Fade | 8 to 10 | 27 | 27 | Only the changed box. With two different full-screen pictures: 14 (PSRAM). |
+| Slide | 20 | 22 | 22 | PSRAM: a full screen to read and to write for each picture. |
+| Flip clock | 15 | 15 | 25 | Only the rows of the turning flaps. |
+| Flip disc | 11 | 11 | 16 | Only the rows of cells where discs turn. |
+| Dissolve | 18 | 18 | 18 | The area list of LVGL (32 areas): each picture redraws the full screen. |
+| Blinds | 20 | 28 | 28 | The frame timer (33 ms). |
 
 ## Draw path
 
@@ -138,16 +139,27 @@ work is small compared with the time that it waits for PSRAM.
 | `-O3` | Not measured. The code waits for PSRAM, not for the CPU, so a gain is improbable. `CONFIG_COMPILER_OPTIMIZATION_PERF` (`-O2`) is on. |
 | The colour table in internal RAM | It needs 128 KB. The largest free block of internal RAM is about 106 KB. |
 
-### Ideas for later
+### Second round (0.2.3)
 
-- **Pixels at scan-out.** [Jet](https://github.com/CubeCoders/Jet), a software 3D renderer for the ESP32-S3, mixes
-  sprites into each line while the display reads it. The RGB driver can call `on_bounce_empty` to fill each bounce
-  buffer, but only without frame buffers (`num_fbs = 0`). A transition could then read the two pictures once for
-  each panel frame and write nothing. All other drawing would need a new path.
-- **DMA for the frame sync.** The copy of the old areas between the frame buffers (step 4 of the draw path) uses the
-  CPU. Blinds and Dissolve spend 7 to 10 ms for each frame on it.
-- **DMA reads of the pictures.** The transitions read the frozen pictures through the cache. A DMA that reads the
-  next rows into internal RAM while the CPU works on the current rows can be faster for Fade and Dissolve.
+| Change | Result |
+| :--- | :--- |
+| One area for each row of cells (Flip disc) | LVGL keeps 32 areas (`LV_INV_BUF_SIZE`, fixed in LVGL 9.2). With more areas it redraws the full screen. A disc for each cell gave hundreds of areas. Now: at most 30. 11 to 16 pictures per second. |
+| Only the rows of the flaps (Flip clock) | Before the middle of its turn, a card changes only in the top half; after it, only in the bottom half. 15 to 25 pictures per second. |
+| A test with detailed pictures | `transition_dirty_tests` in `sim/test.c` checks with detailed pictures that each changed pixel is in a marked area. |
+
+These ideas do not help:
+
+| Idea | Result |
+| :--- | :--- |
+| A DMA copy without a wait: the CPU converts the next strip through the colour table while the DMA copies | The same frame rate. Slide needs about 41 ms for each frame: 22 ms to draw plus 21 ms to copy. The two do not overlap, because both use the PSRAM bus. |
+| A lower pixel clock (12 MHz in place of 18 MHz) | The panel then reads less from PSRAM. Slide: 22 to 24 pictures per second; full-screen Fade: 14 to 15. Flip disc does not change: its limit was the CPU. The gain is too small for a slower panel refresh. |
+| DMA for the frame sync | Full-width areas already go through the DMA (`copy_area`). |
+| DMA reads of the pictures into internal RAM | The bus is the limit (see the first row), so a DMA cannot read faster than the cache. |
+| Pixels at scan-out, as [Jet](https://github.com/CubeCoders/Jet) does | The RGB driver calls `on_bounce_empty` only without frame buffers. The interrupt must then make each line in time: about 384 000 pixels in each panel frame of 24 ms. A Fade cannot blend that fast, and all other drawing would need a new path. |
+| Dissolve with fewer areas | Each picture turns about 50 random cells. A smaller list of areas covers almost the full screen. A pattern with fewer areas would change the look of Dissolve. |
+
+The panel driver fills each bounce buffer with a CPU copy from PSRAM in an interrupt, and preloads the next block
+into the cache. This work is on the first CPU core, together with the copy task.
 
 ## Power
 
@@ -166,7 +178,7 @@ These values depend on the hardware. They are in `main/config.h`. Change them on
 | `DM_DRAW_LINES` | 12 | The lines of each strip buffer. More lines give fewer steps, but less RAM for Wi-Fi. |
 | `DM_PACE_US` | 300 | The screen flickers when a sequence step changes: increase it. |
 | `DM_MENU_REFR_MS` | 10 | The keys of the menu are slow: decrease it. |
-| `DM_BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise, or it flickers on a camera. |
+| `DM_BACKLIGHT_HZ` | 1 kHz | The backlight makes a noise, or it flickers on a camera. |
 | `DM_PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
 
 > [!TIP]
