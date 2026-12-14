@@ -165,3 +165,32 @@ int dm_image_decode(const uint8_t *p, uint32_t len, dm_image *im) {
     }
     return DM_OK;
 }
+
+bool dm_utf8_ok(const uint8_t *s, uint32_t n) {
+    for (uint32_t i = 0; i < n;) {
+        uint8_t c = s[i];
+        if (c < 0x20 || c == 0x7F) return false;
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        uint32_t more = c >= 0xF0 && c <= 0xF4 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 && c < 0xE0 ? 1 : 0;
+        if (!more || more >= n - i) return false;
+        uint32_t cp = c & (0x3F >> more);
+        for (uint32_t k = 1; k <= more; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return false;
+            cp = cp << 6 | (s[i + k] & 0x3F);
+        }
+        // Overlong forms, surrogates, past U+10FFFF, and the C1 controls.
+        if ((more == 2 && cp < 0x800) || (more == 3 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+            (cp >= 0xD800 && cp <= 0xDFFF) || (cp >= 0x80 && cp < 0xA0))
+            return false;
+        i += more + 1;
+    }
+    return true;
+}
+
+int dm_name_check(const uint8_t *p, uint32_t len) {
+    return len >= 1 && len <= DM_NAME_MAX && dm_utf8_ok(p, len) && p[0] != ' ' && p[len - 1] != ' ' ? DM_OK
+                                                                                                   : DM_ERR_FORMAT;
+}

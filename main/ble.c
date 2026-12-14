@@ -6,6 +6,9 @@
 // the sign.
 #include "ble.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "config.h"
 #include "content.h"
 #include "esp_log.h"
@@ -147,6 +150,9 @@ static int gap_event(struct ble_gap_event *e, void *arg) {
     return 0;
 }
 
+static char name[DM_NAME_MAX + 1] = DM_NAME;
+static bool started;
+
 static void advertise(void) {
     struct ble_hs_adv_fields f = {0};
     f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -155,8 +161,8 @@ static void advertise(void) {
     f.uuids128_is_complete = 1;
     ble_gap_adv_set_fields(&f);
     struct ble_hs_adv_fields rsp = {0};
-    rsp.name = (const uint8_t *)DM_NAME;
-    rsp.name_len = sizeof DM_NAME - 1;
+    rsp.name = (const uint8_t *)name;
+    rsp.name_len = (uint8_t)strlen(name);
     rsp.name_is_complete = 1;
     ble_gap_adv_rsp_set_fields(&rsp);
     // Fast while a new phone can pair, then slow: a paired phone finds the display in a few seconds.
@@ -203,6 +209,13 @@ int ble_pairing_left_s(void) {
     return left > 0 ? (int)left : 0;
 }
 
+void ble_set_name(const char *n) {
+    snprintf(name, sizeof name, "%s", n);
+    if (!started) return;
+    ble_svc_gap_device_name_set(name);
+    restart_advertising();  // while a phone is connected, the next advertising has the new name
+}
+
 static void restart_advertising(void) {
     if (ble_gap_adv_active() && ble_gap_adv_stop() == 0) advertise();
 }
@@ -239,7 +252,8 @@ void ble_start(dm_on_message cb) {
     ble_svc_gatt_init();
     ESP_ERROR_CHECK(ble_gatts_count_cfg(services));
     ESP_ERROR_CHECK(ble_gatts_add_svcs(services));
-    ble_svc_gap_device_name_set(DM_NAME);
+    ble_svc_gap_device_name_set(name);
     ble_store_config_init();
+    started = true;
     nimble_port_freertos_init(host_task);
 }

@@ -50,7 +50,8 @@
 #define DM_DEFAULT_BRIGHTNESS 200
 #define DM_DEFAULT_SLEEP 0      // "Screen off after": 0 never, 1: 1 min, 2: 5 min, 3: 15 min, 4: 1 h
 
-// The quick statuses of the menu: text and colour (RGB). Six fit on the screen.
+// The built-in quick statuses of the menu: text and colour (RGB). Six fit on the screen. DoorMoji Studio can
+// replace each one with a text, image or effect (PROTOCOL.md, PRESET); the colour stays.
 #define DM_QUICK_STATUSES                                                                                         \
     X("Come in", 0xABBD86)                                                                                        \
     X("Busy", 0xF0B24A)                                                                                           \

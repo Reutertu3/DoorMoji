@@ -211,13 +211,21 @@ async function refresh() {
   $("status").textContent = r.status;
   $("brightness").value = r.brightness; $("sleep").value = r.sleep;
   $("default-pin").classList.toggle("hidden", !r.default_pin);
-  if (!$("statuses").childElementCount)
-    for (const s of r.statuses) {
-      const b = document.createElement("button");
-      b.textContent = s.text; b.style.borderLeftColor = s.color;
-      b.onclick = () => send(TEXT, textPayload(s.text, s.color, info.bg, info.size, false));
+  // The quick statuses of the display: the app can change them, so the labels come again each time.
+  r.statuses.forEach((s, i) => {
+    let b = $("statuses").children[i];
+    if (!b) {
+      b = document.createElement("button");
+      b.onclick = async () => {
+        const a = await api("preset", String(i));
+        if (a.error) return say(a.error, false);
+        say(a.status === 0 ? OK[TEXT] : STATUS[a.status] || "Status " + a.status, a.status === 0);
+        if (a.status === 0) refresh();
+      };
       $("statuses").append(b);
     }
+    b.textContent = s.text; b.style.borderLeftColor = s.color;
+  });
 }
 
 function showLogin(text) {

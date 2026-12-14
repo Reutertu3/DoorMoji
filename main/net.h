@@ -8,6 +8,7 @@
 
 void net_start(const web_platform *web);  // connects to the stored network, if there is one
 void net_scan(void);
+void net_set_name(const char *name);  // the mDNS instance name (the name of the display)
 bool net_networks(char *buf, size_t cap);  // the names of the last scan, one per line; false while it runs
 bool net_saved(const char *ssid);          // the password is saved (and did not fail now)
 void net_connect(const char *ssid, const char *password);  // password NULL: the saved password

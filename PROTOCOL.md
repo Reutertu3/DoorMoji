@@ -59,6 +59,8 @@ The app sends one frame. Then it waits for the RESULT before it sends the next f
 | 0x06 | SEQ_STEP | App → display |
 | 0x07 | SEQ_END | App → display |
 | 0x08 | EFFECT | App → display |
+| 0x09 | RENAME | App → display |
+| 0x0A | PRESET | App → display |
 | 0x80 | RESULT | Display → app |
 
 ### TEXT (0x01)
@@ -140,6 +142,37 @@ full size.
   of DoorMoji Studio have the same simulation: the preview of the app shows what the display shows.
 - An old firmware answers FORMAT. The app then tells the user to update the firmware.
 
+### RENAME (0x09)
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 1 to 24 | The new name of the display: UTF-8 |
+
+- The display uses the name in the Bluetooth advertisement, for mDNS and on the status page of the touch menu. It
+  keeps the name in NVS.
+- A control character, a space at the start or at the end, or a length that is not 1 to 24 bytes gives FORMAT.
+- The app finds the display by the UUID of the service, not by the name. A new name does not stop the connection.
+- An old firmware answers FORMAT.
+
+### PRESET (0x0A)
+
+Sets one of the 6 quick statuses of the touch menu and of the web page.
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 1 | Index *i*, 0 to 5 |
+| 1 | 1 | Label length *l*, 0 to 24 |
+| 2 | *l* | The label of the button: UTF-8, no control characters |
+| 2 + *l* | 1 | Content type: 0x01 TEXT, 0x02 IMAGE, 0x08 EFFECT, or 0 |
+| 3 + *l* | rest | The TEXT, IMAGE or EFFECT payload |
+
+- Type 0 with *l* = 0 and no content sets quick status *i* back to the built-in text (`DM_QUICK_STATUSES` in
+  `main/config.h`).
+- For the other types, *l* must be 1 or more. The display checks the content as for a TEXT, IMAGE or EFFECT message.
+- Content larger than 167 936 bytes gives SIZE. Make large images smaller, or use fewer colours.
+- The display does not show the content now. It shows it when a person touches the button.
+- An old firmware answers FORMAT.
+
 ### Sequences: SEQ_BEGIN (0x05), SEQ_STEP (0x06), SEQ_END (0x07)
 
 A sequence is a list of 1 to 64 screens. Each screen is a TEXT, IMAGE or EFFECT payload with a hold time and a
@@ -176,7 +209,7 @@ before, and it stops at the first error.
 
 | Frame | Payload | RESULT |
 | --- | --- | --- |
-| SEQ_BEGIN | Total length of the sequence data (4 bytes), then the first 5 + *m* bytes of the sequence data | OK; SIZE: too large for the partition (8 MB − 4 KB); FORMAT: version, count or length not correct |
+| SEQ_BEGIN | Total length of the sequence data (4 bytes), then the first 5 + *m* bytes of the sequence data | OK; SIZE: too large for the partition (8 MB − 1008 KB − 4 KB); FORMAT: version, count or length not correct |
 | SEQ_STEP | Step index (2 bytes, 0 to *n* − 1), then the step | OK; FORMAT: wrong index, wrong step or payload, no SEQ_BEGIN before; SIZE: longer than the total |
 | SEQ_END | CRC-32 of the full sequence data (4 bytes) | OK: the display plays the sequence; CRC: the CRC is not correct; FORMAT: steps missing |
 
@@ -220,6 +253,7 @@ frames as on Bluetooth.
 | `GET /api/status` | | JSON: `status` (text), `brightness`, `sleep`, `default_pin`, `statuses` (text, colour), `size`, `bg` |
 | `POST /api/send?type=N` | A TEXT (1), IMAGE (2), BRIGHTNESS (3) or PIN (4) payload, without frame | JSON `status`: a status code of RESULT |
 | `POST /api/frame` | One frame as on Bluetooth: header, payload, CRC | 200 and the RESULT frame (12 bytes). A body that is not exactly one frame gets FORMAT. |
+| `POST /api/preset` | `0` to `5`: the quick status | JSON `status`: a status code of RESULT. The display shows the quick status. |
 | `POST /api/sleep` | `0` to `4`: Screen off after (never, 1 min, 5 min, 15 min, 1 h) | 200 |
 | `POST /api/allow` | | 200. A new phone can pair for `DM_PAIRING_WINDOW_S`. |
 | `POST /api/forget` | | 200. The display forgets all paired phones. |
@@ -235,6 +269,8 @@ frames as on Bluetooth.
 
 The display keeps the last TEXT, IMAGE or EFFECT payload in the flash partition `content`. It keeps the last sequence in
 the flash partition `sequence` (8 MB): a header (magic, length, CRC-32, active flag) in the first 4 KB, then the
-sequence data. After power-on, it plays the sequence if the sequence is complete, has the correct CRC and is
+sequence data. The last 1008 KB of `sequence` keep the quick statuses from PRESET: 6 slots of 168 KB, each with a
+header (magic, length, CRC-32, type, label) in the first 4 KB, then the content. The display writes the header last.
+If the header or the CRC is not correct, the display uses the built-in quick status. After power-on, it plays the sequence if the sequence is complete, has the correct CRC and is
 active. Otherwise it shows the content of `content`. It
-keeps the brightness, the screen-off time and the PIN in NVS. The Wi-Fi driver keeps the Wi-Fi network in NVS.
+keeps the brightness, the screen-off time, the PIN, the name and the colour calibration in NVS. The Wi-Fi driver keeps the Wi-Fi network in NVS.

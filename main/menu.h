@@ -1,11 +1,12 @@
 // The touch menu: hold a finger on the screen (DM_LONG_PRESS_MS). It also turns the screen off after the set time
-// without a touch. The Settings page (tabs: Display, Wi-Fi, Bluetooth, Security, Info) needs the PIN. Platform-neutral (the
+// without a touch. The Settings page (tabs: Display, Colour, Wi-Fi, Bluetooth, Security, Info) needs the PIN. Platform-neutral (the
 // simulator uses it). Call all functions with the LVGL lock held.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "calib.h"
 #include "config.h"
 
 typedef struct {
@@ -15,13 +16,15 @@ typedef struct {
     uint8_t grace;       // index into the "Ask for the PIN again after" choices; 0: each time
     uint8_t tap;         // 1: a tap on the screen shows the next quick status
     uint8_t menu_close;  // index into the "Menu closes after" choices
+    dm_calib calib;      // the colours of the panel (Settings, Colour)
 } menu_settings;
 
 typedef struct {
     void (*backlight)(uint8_t level);
     void (*save)(const menu_settings *s);
-    // A TEXT payload (a quick status): show it and keep it, as a message from the phone. The callee copies it.
-    void (*show)(const uint8_t *payload, uint32_t len);
+    // A quick status (TEXT, IMAGE or EFFECT payload): show it and keep it, as a message from the phone. The callee
+    // copies it.
+    void (*show)(uint8_t type, const uint8_t *payload, uint32_t len);
     void (*status)(char *buf, size_t cap);  // lines for the status sections
     void (*forget_phones)(void);            // remove all bonds; disconnect the phone
     void (*allow_pairing)(void);            // open the pairing window again (DM_PAIRING_WINDOW_S)
@@ -34,6 +37,7 @@ typedef struct {
     void (*wifi_connect)(const char *ssid, const char *password);
     void (*wifi_forget)(void);
     void (*wifi_status)(char *buf, size_t cap);  // the state, and the address of the web page when connected
+    void (*calibrate)(const dm_calib *c);        // the colours of the panel; the menu then draws all again
 } menu_platform;
 
 void menu_init(const menu_platform *p, menu_settings s);
@@ -47,3 +51,5 @@ int menu_set_pin(const uint8_t *pin, uint32_t len);
 int menu_pin_check(const char *pin, uint32_t *wait_ms);
 void menu_get_settings(menu_settings *out);
 void menu_set_sleep(uint8_t index);
+// The app changed a quick status (dm_preset_set): new labels on the buttons.
+void menu_presets_changed(void);

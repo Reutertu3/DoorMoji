@@ -1,6 +1,7 @@
 // DoorMoji wire protocol. PROTOCOL.md is the specification; DoorMoji Studio (src/proto.rs) is the other side.
 // Platform-neutral: the firmware and the simulator use the same file.
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -9,7 +10,8 @@
 
 enum {
     DM_TEXT = 0x01, DM_IMAGE = 0x02, DM_BRIGHTNESS = 0x03, DM_PIN = 0x04,
-    DM_SEQ_BEGIN = 0x05, DM_SEQ_STEP = 0x06, DM_SEQ_END = 0x07, DM_EFFECT = 0x08, DM_RESULT = 0x80
+    DM_SEQ_BEGIN = 0x05, DM_SEQ_STEP = 0x06, DM_SEQ_END = 0x07, DM_EFFECT = 0x08, DM_RENAME = 0x09, DM_PRESET = 0x0A,
+    DM_RESULT = 0x80
 };
 enum { DM_OK = 0, DM_ERR_CRC = 1, DM_ERR_FORMAT = 2, DM_ERR_SIZE = 3, DM_ERR_MEMORY = 4, DM_ERR_BUSY = 5 };
 
@@ -38,6 +40,12 @@ void dm_parser_reset(dm_parser *p);  // drops a partial message (call on connect
 void dm_parser_feed(dm_parser *p, const uint8_t *data, size_t n);
 
 uint32_t dm_crc32(uint32_t crc, const uint8_t *data, size_t n);
+
+#define DM_NAME_MAX 24  // bytes of the Bluetooth name (RENAME): it must fit into the scan response
+// Text for a name or a label: valid UTF-8 (shortest form, no surrogates), no control characters.
+bool dm_utf8_ok(const uint8_t *s, uint32_t n);
+// A RENAME payload: DM_OK or DM_ERR_FORMAT.
+int dm_name_check(const uint8_t *p, uint32_t len);
 // The RESULT frame for a status code: 12 bytes.
 size_t dm_result_frame(uint8_t out[12], uint8_t code);
 

@@ -22,6 +22,7 @@
 #include "nvs_flash.h"
 #include "demo.h"
 #include "player.h"
+#include "preset.h"
 #include "proto.h"
 #include "seq.h"
 
@@ -110,10 +111,32 @@ static bool store_load(void) {
     return r == DM_OK;
 }
 
+// The name of the display (RENAME): Bluetooth and mDNS.
+static char dev_name[DM_NAME_MAX + 1] = DM_NAME;
+
+static void name_load(void) {
+    nvs_handle_t n;
+    char buf[DM_NAME_MAX + 1];
+    size_t len = sizeof buf;
+    if (nvs_open("doormoji", NVS_READONLY, &n) != ESP_OK) return;
+    if (nvs_get_str(n, "name", buf, &len) == ESP_OK && dm_name_check((const uint8_t *)buf, (uint32_t)strlen(buf)) == DM_OK)
+        memcpy(dev_name, buf, sizeof buf);
+    nvs_close(n);
+}
+
+static void name_save(void) {
+    nvs_handle_t n;
+    if (nvs_open("doormoji", NVS_READWRITE, &n) != ESP_OK) return;
+    nvs_set_str(n, "name", dev_name);
+    nvs_commit(n);
+    nvs_close(n);
+}
+
 static menu_settings settings_load(void) {
     nvs_handle_t n;
     menu_settings s = {.brightness = DM_DEFAULT_BRIGHTNESS, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN,
-                       .grace = DM_DEFAULT_PIN_GRACE, .tap = DM_TAP_NEXT_STATUS, .menu_close = DM_DEFAULT_MENU_CLOSE};
+                       .grace = DM_DEFAULT_PIN_GRACE, .tap = DM_TAP_NEXT_STATUS, .menu_close = DM_DEFAULT_MENU_CLOSE,
+                       .calib = DM_CALIB_NEUTRAL};
     if (nvs_open("doormoji", NVS_READONLY, &n) == ESP_OK) {
         size_t len = sizeof s.pin;
         nvs_get_u8(n, "bright", &s.brightness);
@@ -122,6 +145,8 @@ static menu_settings settings_load(void) {
         nvs_get_u8(n, "tap", &s.tap);
         nvs_get_u8(n, "menuclose", &s.menu_close);
         if (nvs_get_str(n, "pin", s.pin, &len) != ESP_OK) memcpy(s.pin, DM_DEFAULT_PIN, sizeof DM_DEFAULT_PIN);
+        len = sizeof s.calib;
+        if (nvs_get_blob(n, "calib", &s.calib, &len) != ESP_OK || len != sizeof s.calib) s.calib = (dm_calib)DM_CALIB_NEUTRAL;
         nvs_close(n);
     }
     return s;  // menu_init checks the values
@@ -136,14 +161,15 @@ static void settings_save(const menu_settings *s) {
         nvs_set_u8(n, "tap", s->tap);
         nvs_set_u8(n, "menuclose", s->menu_close);
         nvs_set_str(n, "pin", s->pin);
+        nvs_set_blob(n, "calib", &s->calib, sizeof s->calib);
         nvs_commit(n);
         nvs_close(n);
     }
 }
 
 // From the menu (LVGL task): app_task shows and stores it, as a message from the phone.
-static void menu_show(const uint8_t *p, uint32_t len) {
-    message m = {DM_TEXT, malloc(len), len, false, NULL};
+static void menu_show(uint8_t type, const uint8_t *p, uint32_t len) {
+    message m = {type, malloc(len ? len : 1), len, false, NULL};
     if (!m.payload) return;
     memcpy(m.payload, p, len);
     if (xQueueSend(queue, &m, 0) != pdTRUE) free(m.payload);
@@ -193,9 +219,9 @@ static void menu_status(char *buf, size_t cap) {
     else if (left > 0) snprintf(pairing, sizeof pairing, "open for %d s", left);
     else snprintf(pairing, sizeof pairing, "closed");
     snprintf(buf, cap,
-             "%sPhone: %s\nPaired phones: %d\nNew pairing: %s\nWi-Fi: %s\nFree memory: %u KB + %u KB\n"
+             "%sName: %s\nPhone: %s\nPaired phones: %d\nNew pairing: %s\nWi-Fi: %s\nFree memory: %u KB + %u KB\n"
              "On for %d h %02d min\nFirmware %s",
-             sequence, ble_connected() ? "connected" : "not connected", ble_bonds(), pairing,
+             sequence, dev_name, ble_connected() ? "connected" : "not connected", ble_bonds(), pairing,
              net_address(address, sizeof address) ? address : "not connected",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), up / 60, up % 60,
@@ -233,6 +259,21 @@ static void app_task(void *arg) {
             r = content_apply(m.type, m.payload, m.len);
             lvgl_port_unlock();
             if (r == DM_OK) dm_seq_deactivate();
+        } else if (m.type == DM_RENAME) {
+            r = dm_name_check(m.payload, m.len);
+            if (r == DM_OK) {
+                memcpy(dev_name, m.payload, m.len), dev_name[m.len] = 0;
+                name_save();
+                ble_set_name(dev_name);
+                net_set_name(dev_name);
+            }
+        } else if (m.type == DM_PRESET) {
+            r = dm_preset_set(m.payload, m.len);
+            if (r == DM_OK) {
+                lvgl_port_lock(0);
+                menu_presets_changed();
+                lvgl_port_unlock();
+            }
         } else if (m.type == DM_SEQ_BEGIN) {
             lvgl_port_lock(0);
             player_stop();
@@ -272,17 +313,24 @@ void app_main(void) {
     ESP_ERROR_CHECK(e);
 
     menu_settings s = settings_load();
+    name_load();
+    ble_set_name(dev_name);
+    net_set_name(dev_name);
     board_init(s.brightness);
     queue = xQueueCreate(1, sizeof(message));
     static const menu_platform plat = {board_backlight, settings_save,  menu_show,    menu_status,
                                        ble_forget_all,  ble_allow_pairing, net_scan, net_networks,
-                                       net_saved,       net_connect,     net_forget,     net_status};
+                                       net_saved,       net_connect,     net_forget,     net_status,
+                                       board_calibrate};
+    // The quick statuses use the last DM_PRESET_AREA bytes of the partition "sequence"; the sequence the rest.
+    seq_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x41, "sequence");
+    if (seq_part && seq_part->size < 2 * DM_PRESET_AREA) seq_part = NULL;
+    static dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0};
+    if (seq_part) seq_store.size = seq_part->size - DM_PRESET_AREA, dm_preset_init(&seq_store, seq_store.size);
     lvgl_port_lock(0);
     content_init();
     menu_init(&plat, s);
-    seq_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x41, "sequence");
-    static dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0};
-    if (seq_part) seq_store.size = seq_part->size, dm_seq_init(&seq_store);
+    if (seq_part) dm_seq_init(&seq_store);
     int r = player_start(esp_random());
     lvgl_port_unlock();
     // No content from the app yet (first start): the built-in sequence plays until the app sends something.

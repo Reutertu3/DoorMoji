@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "proto.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -21,6 +22,13 @@
 #define MAX_NETWORKS 10
 #define SAVED 5        // networks with a connection: the display keeps their passwords
 #define NEW_TRIES 3    // tries of a new network before the saved networks again
+
+static char instance[DM_NAME_MAX + 1] = DM_NAME;  // the mDNS instance name: the name of the display
+
+void net_set_name(const char *name) {
+    snprintf(instance, sizeof instance, "%s", name);
+    mdns_instance_name_set(instance);  // before net_start: no mDNS yet, and net_start uses the new name
+}
 
 static const char *TAG = "net";
 static SemaphoreHandle_t lock;  // the strings below: the event task writes, the menu reads
@@ -137,7 +145,7 @@ static void start_server(void) {
 
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(DM_HOSTNAME);
-        mdns_instance_name_set(DM_NAME);
+        mdns_instance_name_set(instance);
         mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
     }
 }

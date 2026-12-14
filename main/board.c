@@ -104,6 +104,31 @@ static void copy_area(uint16_t *dst, const uint16_t *src, int32_t src_stride_px,
         memcpy(dst + (size_t)y * DM_WIDTH + a->x1, src, (size_t)w * 2);
 }
 
+// The colour table (calib.h) in PSRAM; NULL: the calibration is neutral and the strips are copied as they are.
+static uint16_t *lut_mem;
+static uint16_t *volatile lut;
+
+void board_calibrate(const dm_calib *c) {
+    if (dm_calib_neutral(c)) {
+        lut = NULL;
+        return;
+    }
+    if (!lut_mem && !(lut_mem = heap_caps_malloc(65536 * 2, MALLOC_CAP_SPIRAM))) return;
+    dm_calib_lut(c, lut_mem);
+    lut = lut_mem;
+}
+
+// A strip from LVGL into the frame buffer, through the colour table.
+static void copy_strip(uint16_t *dst, const uint16_t *src, int32_t src_stride_px, const lv_area_t *a) {
+    const uint16_t *t = lut;
+    if (!t) return copy_area(dst, src, src_stride_px, a);
+    int32_t w = lv_area_get_width(a);
+    for (int32_t y = a->y1; y <= a->y2; y++, src += src_stride_px) {
+        uint16_t *d = dst + (size_t)y * DM_WIDTH + a->x1;
+        for (int32_t x = 0; x < w; x++) d[x] = t[src[x]];
+    }
+}
+
 // The areas of `old` minus the areas of `skip1` and `skip2` (may be NULL), from src into dst.
 static void sync_areas(uint16_t *dst, const uint16_t *src, const frame_areas *old, const frame_areas *skip1,
                        const frame_areas *skip2) {
@@ -145,7 +170,7 @@ static void copy_task(void *arg) {
             if (prev) sync_areas(fb[w], fb[last_fb], prev, s.frame, NULL);
             now = s.frame;
         }
-        copy_area(fb[w], s.px, lv_area_get_width(&s.area), &s.area);
+        copy_strip(fb[w], s.px, lv_area_get_width(&s.area), &s.area);
         lv_display_flush_ready(disp);
         xSemaphoreGive(strip_done);
         if (s.last) {

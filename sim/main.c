@@ -30,6 +30,7 @@
 #include "menu.h"
 #include "lvgl.h"
 #include "player.h"
+#include "preset.h"
 #include "proto.h"
 #include "seq.h"
 #include "web.h"
@@ -146,28 +147,36 @@ static void menu_save(const menu_settings *m) {
     fflush(stdout);
 }
 
-static void menu_show(const uint8_t *p, uint32_t len) {
+static void menu_show(uint8_t type, const uint8_t *p, uint32_t len) {
     player_stop();
-    if (content_apply(DM_TEXT, p, len) == DM_OK)
-        dm_seq_deactivate(), store_save(DM_TEXT, p, len, true), menu_allow_tap(true), shot();
+    if (content_apply(type, p, len) == DM_OK)
+        dm_seq_deactivate(), store_save(type, p, len, true), menu_allow_tap(true), shot();
 }
 
 // Bluetooth is simulated: a counter of paired phones and the end of the pairing window.
 static int sim_bonds = 1;
+static char dev_name[DM_NAME_MAX + 1] = DM_NAME;
 static uint32_t window_end = DM_PAIRING_WINDOW_S * 1000u;
 
 static void menu_status(char *buf, size_t cap) {
     int left = (int)((int32_t)(window_end - lv_tick_get()) / 1000);
     char sequence[100] = "";
     if (player_status(sequence, sizeof sequence - 1)) strcat(sequence, "\n");
-    snprintf(buf, cap, "%sSimulator, TCP 127.0.0.1:%d\nDoorMoji Studio: %s\nPaired phones: %d\nNew pairing: %s",
-             sequence, port, client >= 0 ? "connected" : "not connected", sim_bonds,
+    snprintf(buf, cap, "Name: %s\n%sSimulator, TCP 127.0.0.1:%d\nDoorMoji Studio: %s\nPaired phones: %d\nNew pairing: %s",
+             dev_name, sequence, port, client >= 0 ? "connected" : "not connected", sim_bonds,
              !sim_bonds ? "open (no phone paired)" : left > 0 ? "open" : "closed");
 }
 
 static void menu_forget(void) {
     sim_bonds = 0;
     puts("bluetooth: all phones forgotten");
+    fflush(stdout);
+}
+
+// The panel of the simulator has no drift: the values only go to the log.
+static void calibrate(const dm_calib *c) {
+    printf("colour: saturation %u, contrast %u, gamma %u, red %u, green %u, blue %u\n", c->saturation, c->contrast,
+           c->gamma, c->red, c->green, c->blue);
     fflush(stdout);
 }
 
@@ -178,7 +187,7 @@ static void menu_allow(void) {
 }
 
 static menu_settings settings_load(void) {
-    const menu_settings d = {.brightness = 255, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN, .grace = DM_DEFAULT_PIN_GRACE, .tap = DM_TAP_NEXT_STATUS, .menu_close = DM_DEFAULT_MENU_CLOSE};
+    const menu_settings d = {.brightness = 255, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN, .grace = DM_DEFAULT_PIN_GRACE, .tap = DM_TAP_NEXT_STATUS, .menu_close = DM_DEFAULT_MENU_CLOSE, .calib = DM_CALIB_NEUTRAL};
     menu_settings s = d;
     FILE *f = fopen(settings_path, "rb");
     if (f) {
@@ -246,6 +255,16 @@ static int apply(uint8_t type, const uint8_t *p, uint32_t len) {
         return DM_OK;
     }
     if (type == DM_PIN) return menu_set_pin(p, len);
+    if (type == DM_RENAME) {
+        int status = dm_name_check(p, len);
+        if (status == DM_OK) memcpy(dev_name, p, len), dev_name[len] = 0, printf("bluetooth: name %s\n", dev_name);
+        return status;
+    }
+    if (type == DM_PRESET) {
+        int status = dm_preset_set(p, len);
+        if (status == DM_OK) menu_presets_changed();
+        return status;
+    }
     if (type == DM_SEQ_BEGIN) return player_stop(), dm_seq_begin(p, len);
     if (type == DM_SEQ_STEP) return dm_seq_add(p, len);
     if (type == DM_SEQ_END) {
@@ -431,16 +450,17 @@ int main(int argc, char **argv) {
     content_init();
     static const menu_platform plat = {brightness,  menu_save,     menu_show,     menu_status, menu_forget,
                                        menu_allow,  wifi_scan,     wifi_networks, wifi_saved, wifi_connect, wifi_forget,
-                                       wifi_status};
+                                       wifi_status, calibrate};
+    seq_fd = open(seq_path, O_RDWR | O_CREAT, 0644);
+    if (seq_fd < 0) return perror(seq_path), 1;
+    static const dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0x800000 - DM_PRESET_AREA};
+    dm_preset_init(&seq_store, seq_store.size);
     menu_settings s = settings_load();
     brightness(s.brightness);
     menu_init(&plat, s);
     static const web_platform web = {apply, menu_pin_check, menu_status, menu_get_settings, menu_set_sleep,
                                      menu_forget, menu_allow, web_random};
     web_init(&web);
-    seq_fd = open(seq_path, O_RDWR | O_CREAT, 0644);
-    if (seq_fd < 0) return perror(seq_path), 1;
-    static const dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0x800000};
     dm_seq_init(&seq_store);
     if (player_start(seed()) != DM_OK && !store_load() && dm_demo_install() == DM_OK)
         menu_allow_tap(player_start(seed()) == DM_OK);

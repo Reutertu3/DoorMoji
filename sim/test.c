@@ -5,10 +5,12 @@
 #include <string.h>
 #include <zlib.h>
 
+#include "calib.h"
 #include "config.h"
 #include "demo.h"
 #include "effect.h"
 #include "pin.h"
+#include "preset.h"
 #include "proto.h"
 #include "seq.h"
 #include "web.h"
@@ -380,6 +382,123 @@ static void transition_tests(void) {
         }
 }
 
+// The quick statuses in a store as large as their area (preset.c), with a byte count of the writes.
+static uint8_t *pstore;
+static bool ps_read(uint32_t off, void *b, uint32_t n) { return off + n <= DM_PRESET_AREA && memcpy(b, pstore + off, n); }
+static bool ps_write(uint32_t off, const void *b, uint32_t n) {
+    if (off + n > DM_PRESET_AREA) return false;
+    for (uint32_t i = 0; i < n; i++) pstore[off + i] &= ((const uint8_t *)b)[i];
+    return true;
+}
+static bool ps_erase(uint32_t off, uint32_t n) {
+    assert(off % 4096 == 0 && n % 4096 == 0);
+    return off + n <= DM_PRESET_AREA && memset(pstore + off, 0xFF, n);
+}
+
+static uint32_t preset_msg(uint8_t *out, uint8_t i, const char *label, uint8_t type, const uint8_t *c, uint32_t n) {
+    uint32_t l = (uint32_t)strlen(label);
+    out[0] = i, out[1] = (uint8_t)l;
+    memcpy(out + 2, label, l);
+    out[2 + l] = type;
+    if (n) memcpy(out + 3 + l, c, n);
+    return 3 + l + n;
+}
+
+static void test_calib(void) {
+    static uint16_t lut[65536];
+    dm_calib c = DM_CALIB_NEUTRAL;
+    assert(dm_calib_neutral(&c));
+    dm_calib_lut(&c, lut);
+    for (uint32_t i = 0; i < 65536; i++) assert(lut[i] == i);  // neutral changes no colour
+    c.green = 80;  // less green: white loses green, red stays
+    assert(!dm_calib_neutral(&c));
+    dm_calib_lut(&c, lut);
+    assert(lut[0xFFFF] >> 11 == 31 && (lut[0xFFFF] >> 5 & 63) < 55 && (lut[0xFFFF] & 31) == 31 && lut[0] == 0);
+    c = (dm_calib)DM_CALIB_NEUTRAL, c.saturation = 0;  // grey: the three channels equal
+    dm_calib_lut(&c, lut);
+    uint16_t red = lut[0xF800];
+    assert((red >> 11) * 2 == ((red >> 5) & 63) || (red >> 11) * 2 + 1 == ((red >> 5) & 63));
+    c = (dm_calib)DM_CALIB_NEUTRAL, c.gamma = 200;  // darker mid tones, same ends
+    dm_calib_lut(&c, lut);
+    assert(lut[0xFFFF] == 0xFFFF && lut[0] == 0 && (lut[0x8410] >> 11) < 16);
+    // Values from flash into their limits.
+    c = (dm_calib){255, 0, 0, 255, 10, 151};
+    dm_calib_clamp(&c);
+    assert(c.saturation == 200 && c.contrast == 50 && c.gamma == 50 && c.red == 150 && c.green == 50 && c.blue == 150);
+}
+
+static void test_names_and_presets(void) {
+    // Names and labels: UTF-8 without control characters.
+    assert(dm_utf8_ok((const uint8_t *)"T\xC3\xBCr \xF0\x9F\x9A\xAA", 9));
+    assert(!dm_utf8_ok((const uint8_t *)"a\nb", 3) && !dm_utf8_ok((const uint8_t *)"\x7F", 1));
+    assert(!dm_utf8_ok((const uint8_t *)"\xC3", 1) && !dm_utf8_ok((const uint8_t *)"\xC0\xAF", 2));  // cut, overlong
+    assert(!dm_utf8_ok((const uint8_t *)"\xED\xA0\x80", 3) && !dm_utf8_ok((const uint8_t *)"\xC2\x85", 2));  // surrogate, C1
+    assert(dm_name_check((const uint8_t *)"Front door", 10) == DM_OK);
+    assert(dm_name_check((const uint8_t *)"", 0) == DM_ERR_FORMAT);
+    assert(dm_name_check((const uint8_t *)" door", 5) == DM_ERR_FORMAT && dm_name_check((const uint8_t *)"door ", 5) == DM_ERR_FORMAT);
+    assert(dm_name_check((const uint8_t *)"0123456789012345678901234", 25) == DM_ERR_FORMAT);
+    assert(dm_name_check((const uint8_t *)"012345678901234567890123", 24) == DM_OK);
+
+    // No store: the built-in quick statuses.
+    uint8_t type, m[256];
+    uint32_t n;
+    dm_preset_init(NULL, 0);
+    assert(!strcmp(dm_preset_label(0), "Come in") && !strcmp(dm_preset_label(9), ""));
+    uint8_t *q = dm_preset_load(0, &type, &n);
+    dm_text t;
+    assert(q && type == DM_TEXT && dm_text_parse(q, n, &t) == DM_OK && t.text_len == 7 && !memcmp(t.text, "Come in", 7));
+    free(q);
+    assert(!dm_preset_load(DM_PRESETS, &type, &n));
+    assert(dm_preset_set(m, preset_msg(m, 0, "", 0, NULL, 0)) == DM_ERR_FORMAT);  // no store
+
+    pstore = malloc(DM_PRESET_AREA);
+    assert(pstore);
+    memset(pstore, 0xFF, DM_PRESET_AREA);
+    static const dm_seq_store ps = {ps_read, ps_write, ps_erase, DM_PRESET_AREA};
+    dm_preset_init(&ps, 0);
+    assert(!strcmp(dm_preset_label(0), "Come in") && !strcmp(dm_preset_label(5), "In a meeting"));  // erased flash
+
+    static const uint8_t text[] = {255, 255, 255, 0, 0, 0, 64, 0, 1, 'B', 'a', 'c', 'k'};
+    assert(dm_preset_set(m, preset_msg(m, 5, "Back soon", DM_TEXT, text, sizeof text)) == DM_OK);
+    dm_preset_refresh();
+    assert(!strcmp(dm_preset_label(5), "Back soon"));
+    q = dm_preset_load(5, &type, &n);
+    assert(q && type == DM_TEXT && n == sizeof text && !memcmp(q, text, n));
+    free(q);
+    // Bad messages change nothing.
+    assert(dm_preset_set(m, preset_msg(m, 6, "x", DM_TEXT, text, sizeof text)) == DM_ERR_FORMAT);  // index
+    assert(dm_preset_set(m, preset_msg(m, 1, "", DM_TEXT, text, sizeof text)) == DM_ERR_FORMAT);   // no label
+    assert(dm_preset_set(m, preset_msg(m, 1, "a\tb", DM_TEXT, text, sizeof text)) == DM_ERR_FORMAT);
+    assert(dm_preset_set(m, preset_msg(m, 1, "x", DM_PIN, text, sizeof text)) == DM_ERR_FORMAT);   // type
+    assert(dm_preset_set(m, preset_msg(m, 1, "x", DM_TEXT, text, 5)) != DM_OK);                     // short text
+    assert(dm_preset_set(m, preset_msg(m, 1, "x", 0, text, 1)) == DM_ERR_FORMAT);                  // reset with data
+    m[1] = 200;
+    assert(dm_preset_set(m, 10) == DM_ERR_FORMAT && dm_preset_set(m, 2) == DM_ERR_FORMAT);         // label length
+    uint8_t *big = malloc(DM_PRESET_MAX + 40);
+    assert(big);
+    big[0] = 2, big[1] = 1, big[2] = 'x', big[3] = DM_IMAGE;
+    assert(dm_preset_set(big, 4 + DM_PRESET_MAX + 1) == DM_ERR_SIZE);
+    free(big);
+    dm_preset_refresh();
+    assert(!strcmp(dm_preset_label(1), "Busy") && !strcmp(dm_preset_label(2), "Do not disturb"));
+    // A changed byte in flash: the built-in quick status.
+    pstore[5 * DM_PRESET_SLOT + DM_PRESET_DATA + 9] = 'X';
+    q = dm_preset_load(5, &type, &n);
+    assert(q && type == DM_TEXT && n != sizeof text);
+    free(q);
+    // A label in flash with a control character is not used.
+    pstore[5 * DM_PRESET_SLOT + 14] &= 0x01;
+    dm_preset_refresh();
+    assert(!strcmp(dm_preset_label(5), "In a meeting"));
+    // Reset.
+    assert(dm_preset_set(m, preset_msg(m, 4, "Gone", DM_TEXT, text, sizeof text)) == DM_OK);
+    assert(dm_preset_set(m, preset_msg(m, 4, "", 0, NULL, 0)) == DM_OK);
+    dm_preset_refresh();
+    assert(!strcmp(dm_preset_label(4), "Away"));
+    dm_preset_init(NULL, 0);
+    free(pstore);
+}
+
 int main(void) {
     // The check value of CRC-32 (zlib): the app computes the same.
     assert(dm_crc32(0, (const uint8_t *)"123456789", 9) == 0xCBF43926);
@@ -474,6 +593,8 @@ int main(void) {
     // Web: the page is public; the API needs the header, a login and a valid session cookie.
     static const web_platform wp = {fake_apply, fake_pin, fake_status, fake_settings, fake_sleep, fake_nothing,
                                     fake_nothing, fake_random};
+    test_names_and_presets();
+    test_calib();
     web_init(&wp);
     web_now = 1000;
     assert(req("GET", "/", NULL, NULL) == 200 && wr.len > 1000 && strstr(wr.body, "<title>DoorMoji</title>"));
@@ -497,6 +618,11 @@ int main(void) {
     assert(req("POST", "/api/send?type=1", cookie, "x") == 200 && applied_type == DM_TEXT && strstr(wr.body, "\"status\":0"));
     assert(req("POST", "/api/send?type=4", cookie, "2580") == 200 && applied_type == DM_PIN);
     assert(req("POST", "/api/send?type=128", cookie, "x") == 400 && req("POST", "/api/send?type=1x", cookie, "x") == 400);
+    applied_type = -1;
+    assert(req("POST", "/api/preset", cookie, "0") == 200 && applied_type == DM_TEXT && strstr(wr.body, "\"status\":0"));
+    applied_type = -1;
+    assert(req("POST", "/api/preset", cookie, "6") == 400 && req("POST", "/api/preset", cookie, "01") == 400 && applied_type == -1);
+    assert(req("POST", "/api/preset", NULL, "0") == 401);
     assert(req("POST", "/api/sleep", cookie, "3") == 200 && slept == 3 && req("POST", "/api/sleep", cookie, "5") == 400);
     // /api/frame: one frame as on Bluetooth; the answer is the RESULT frame.
     {

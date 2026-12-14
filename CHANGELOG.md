@@ -2,6 +2,30 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.0 (2026-12-14)
+
+Use it with DoorMoji Studio 0.5.0 or later.
+
+### New
+
+- **Quick statuses from the app.** DoorMoji Studio can replace each of the 6 quick statuses of the touch menu and of
+  the web page with a text, an image or an effect and its own label (PROTOCOL.md, PRESET). **Back to the built-in
+  one** in the app restores the default. The display keeps them in the last 1008 KB of the partition `sequence`.
+- **A new name for the display.** DoorMoji Studio can rename the display (PROTOCOL.md, RENAME). The display uses the
+  name for Bluetooth, mDNS and on the Status page, and keeps it after a power cycle.
+- **Colour calibration.** Settings has a new **Colour** tab: saturation, contrast, gamma and the gain of red, green
+  and blue, with a grey ramp and colour bars. Use it when the panel drifts, for example to green.
+- The web page shows the labels of the quick statuses from the app (`POST /api/preset`).
+
+### Fixes
+
+- The Wi-Fi password keyboard has **Back** at the top. It goes back to the **Wi-Fi** tab without a connection.
+
+### Changes
+
+- A sequence can now be 8 MB − 1012 KB, about 7 MB (was 8 MB − 4 KB): the quick statuses use the rest of the partition. A stored
+  sequence that is larger does not play after the update; send it again.
+
 ## 0.1.0 (2026-12-14)
 
 The first release of the DoorMoji firmware for the Guition JC8048W550 (ESP32-S3, 800 × 480). Use it with

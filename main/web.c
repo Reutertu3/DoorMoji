@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "pin.h"
+#include "preset.h"
 #include "proto.h"
 
 extern const char web_page[];
@@ -16,15 +17,6 @@ extern const size_t b612_bold_ttf_len;
 static const web_platform *plat;
 static char token[33];  // hex; empty: no session
 static uint32_t last_use;
-
-static const struct {
-    const char *text;
-    uint32_t color;
-} statuses[] = {
-#define X(text, color) {text, color},
-    DM_QUICK_STATUSES
-#undef X
-};
 
 void web_init(const web_platform *p) { plat = p, token[0] = 0; }
 
@@ -126,16 +118,16 @@ static int login(const uint8_t *body, size_t len, uint32_t now, web_response *r)
 }
 
 static int status(web_response *r) {
-    char text[320], esc[640], list[640] = "";
+    char text[360], esc[720], list[900] = "";
     menu_settings s;
     plat->status(text, sizeof text);
     escape(esc, sizeof esc, text);
     plat->settings(&s);
-    for (size_t i = 0, o = 0; i < sizeof statuses / sizeof *statuses; i++) {
-        char t[64];
-        escape(t, sizeof t, statuses[i].text);
-        o += (size_t)snprintf(list + o, sizeof list - o, "%s{\"text\":\"%s\",\"color\":\"#%06lX\"}", i ? "," : "", t,
-                              (unsigned long)statuses[i].color);
+    for (unsigned i = 0, o = 0; i < DM_PRESETS; i++) {
+        char t[8 * DM_PRESET_LABEL_MAX];
+        escape(t, sizeof t, dm_preset_label(i));
+        o += (unsigned)snprintf(list + o, sizeof list - o, "%s{\"text\":\"%s\",\"color\":\"#%06lX\"}", i ? "," : "", t,
+                                (unsigned long)dm_preset_color(i));
         if (o >= sizeof list) return json(r, 500, "{\"error\":\"Too many quick statuses.\"}");
     }
     return json(r, 200,
@@ -181,6 +173,16 @@ static int handle(const char *method, const char *uri, const char *cookie, bool 
         r->code = 200, r->type = "application/octet-stream", r->body = r->buf;
         r->len = dm_result_frame((uint8_t *)r->buf, (uint8_t)frame(body, len));
         return 0;
+    }
+    if (!strcmp(api, "preset")) {  // a quick status: its index, 0 to 5
+        if (len != 1 || body[0] < '0' || body[0] >= '0' + DM_PRESETS) return json(r, 400, "{\"error\":\"Use 0 to 5.\"}");
+        uint8_t type;
+        uint32_t n;
+        uint8_t *p = dm_preset_load((unsigned)(body[0] - '0'), &type, &n);
+        if (!p) return json(r, 200, "{\"status\":%d}", DM_ERR_MEMORY);
+        int st = plat->apply(type, p, n);
+        free(p);
+        return json(r, 200, "{\"status\":%d}", st);
     }
     if (!strcmp(api, "sleep")) {
         if (len != 1 || body[0] < '0' || body[0] > '4') return json(r, 400, "{\"error\":\"Use 0 to 4.\"}");

@@ -1,12 +1,14 @@
 #include "menu.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "content.h"
 #include "player.h"
 #include "lvgl.h"
 #include "pin.h"
+#include "preset.h"
 #include "proto.h"
 
 extern const unsigned char b612_bold_ttf[];
@@ -34,18 +36,9 @@ static const char *const grace_map[] = {"Each time", "1 min", "5 min", "15 min",
 static const uint16_t close_s[] = {30, 60, 120, 300};
 static const char *const close_map[] = {"30 s", "1 min", "2 min", "5 min", ""};
 static const char *const tap_map[] = {"Does nothing", "Next status", ""};
-enum { TAB_DISPLAY, TAB_WIFI, TAB_BT, TAB_SECURITY, TAB_INFO, TAB_KEEP };
+enum { TAB_DISPLAY, TAB_COLOUR, TAB_WIFI, TAB_BT, TAB_SECURITY, TAB_INFO, TAB_KEEP };
 static const char *const keypad_map[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
                                          "Clear", "0", "OK", ""};
-
-static const struct {
-    const char *text;
-    uint32_t color;
-} presets[] = {
-#define X(text, color) {text, color},
-    DM_QUICK_STATUSES
-#undef X
-};
 
 typedef enum { PIN_UNLOCK, PIN_NEW, PIN_REPEAT } pin_mode;
 
@@ -54,12 +47,13 @@ static menu_settings set;
 #define MAX_NETWORKS 10
 
 static lv_obj_t *panel, *title, *top_button, *page_main, *page_pin, *page_settings, *page_pass;
+static lv_obj_t *preset_buttons[DM_PRESETS];
 static lv_obj_t *status, *slider, *sleep_matrix, *pin_dots, *pin_message, *forget;
 static lv_obj_t *bt_status, *bt_message, *pin_note, *info, *wifi_status, *wifi_list, *wifi_forget, *pass_area;
 static lv_font_t *font, *small;
 static bool asleep, forget_armed, tap_allowed, unlocked;
 static uint32_t slept_at, woke_at, unlocked_at;
-static unsigned preset_shown = N(presets) - 1;  // the first tap shows the first quick status
+static unsigned preset_shown = DM_PRESETS - 1;  // the first tap shows the first quick status
 static dm_pin_guard guard;
 static pin_mode mode;
 static char entered[DM_PIN_MAX + 1], new_pin[DM_PIN_MAX + 1];
@@ -79,7 +73,7 @@ static void show_page(lv_obj_t *page, const char *heading) {
         pages[i] == page ? lv_obj_remove_flag(pages[i], LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(title, heading);
     lv_label_set_text(lv_obj_get_child(top_button, 0), page == page_main ? "Settings" : "Back");
-    if (page == page_main || page == page_settings) lv_obj_remove_flag(top_button, LV_OBJ_FLAG_HIDDEN);
+    if (page != page_pin) lv_obj_remove_flag(top_button, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(top_button, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -118,7 +112,7 @@ static void wake(void) {
 }
 
 static void refresh_status(void) {
-    char buf[320];
+    char buf[360];
     plat->status(buf, sizeof buf);
     // Each new text lays out the label again with the TrueType font: set only a changed text.
     lv_obj_t *labels[] = {status, bt_status, info};
@@ -264,7 +258,10 @@ static void on_back(lv_event_t *e) {
 
 static void on_top(lv_event_t *e) {
     (void)e;
-    if (visible(page_settings)) unlocked_at = lv_tick_get(), show_page(page_main, "DoorMoji");
+    if (visible(page_pass)) {  // no password: back to the networks
+        lv_textarea_set_text(pass_area, "");
+        open_settings(TAB_WIFI, NULL);
+    } else if (visible(page_settings)) unlocked_at = lv_tick_get(), show_page(page_main, "DoorMoji");
     else if (in_grace()) open_settings(TAB_KEEP, NULL);
     else open_pin(PIN_UNLOCK, "");
 }
@@ -276,13 +273,17 @@ static void on_off(lv_event_t *e) {
 
 static void show_preset(unsigned i) {
     preset_shown = i;
-    uint32_t c = presets[i].color, bg = DM_QUICK_STATUS_BG;
-    dm_text t = {.fg = {(uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c},
-                 .bg = {(uint8_t)(bg >> 16), (uint8_t)(bg >> 8), (uint8_t)bg},
-                 .size = DM_QUICK_STATUS_SIZE, .text = presets[i].text, .text_len = (uint32_t)strlen(presets[i].text)};
-    uint8_t p[128];
-    uint32_t n = dm_text_build(&t, p, sizeof p);
-    if (n) plat->show(p, n);
+    uint8_t type;
+    uint32_t len;
+    uint8_t *p = dm_preset_load(i, &type, &len);
+    if (p) plat->show(type, p, len);
+    free(p);
+}
+
+void menu_presets_changed(void) {
+    dm_preset_refresh();
+    for (unsigned i = 0; i < DM_PRESETS; i++)
+        if (preset_buttons[i]) lv_label_set_text(lv_obj_get_child(preset_buttons[i], 0), dm_preset_label(i));
 }
 
 static void on_preset(lv_event_t *e) {
@@ -295,7 +296,7 @@ static void on_preset(lv_event_t *e) {
 static void on_tap(lv_event_t *e) {
     (void)e;
     if (set.tap && tap_allowed && !asleep && lv_tick_elaps(woke_at) > DM_LONG_PRESS_MS)
-        show_preset((preset_shown + 1) % N(presets));
+        show_preset((preset_shown + 1) % DM_PRESETS);
 }
 
 static void on_slider(lv_event_t *e) {
@@ -510,13 +511,18 @@ static void build_main(void) {
     lv_obj_t *left = box(page_main, 0, 0, 372, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
     text(left, "Show", small, C_MUTED, 0);
     lv_obj_t *grid = box(left, 0, 0, 372, 3 * 84, LV_FLEX_FLOW_ROW_WRAP);
-    for (unsigned i = 0; i < N(presets); i++) {
-        lv_obj_t *b = button(grid, presets[i].text, C_RAISED, on_preset, (void *)(uintptr_t)i);
+    for (unsigned i = 0; i < DM_PRESETS; i++) {
+        lv_obj_t *b = preset_buttons[i] = button(grid, dm_preset_label(i), C_RAISED, on_preset, (void *)(uintptr_t)i);
         lv_obj_set_size(b, 180, 72);
         lv_obj_set_style_border_side(b, LV_BORDER_SIDE_LEFT, 0);
         lv_obj_set_style_border_width(b, 8, 0);
-        lv_obj_set_style_border_color(b, lv_color_hex(presets[i].color), 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(dm_preset_color(i)), 0);
         lv_obj_set_style_text_font(b, small, 0);
+        // A long label from the app (up to DM_PRESET_LABEL_MAX bytes) wraps into two lines.
+        lv_obj_t *l = lv_obj_get_child(b, 0);
+        lv_obj_set_width(l, 152);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     }
     lv_obj_set_size(button(left, "Screen off now", C_COMMAND_FILL, on_off, NULL), 372, 64);
 
@@ -579,6 +585,79 @@ static lv_obj_t *choice(lv_obj_t *parent, const char *label, const char *const *
 #define TAB_BAR 176
 #define TAB_W (DM_WIDTH - TAB_BAR - 48)  // the content of a tab, without its padding
 
+// Colour tab: one slider per value of dm_calib, and a test picture. The panel shows each change at once.
+static lv_obj_t *calib_label[6], *calib_slider[6];
+static const char *const calib_names[6] = {"Saturation", "Contrast", "Gamma", "Red", "Green", "Blue"};
+
+static void calib_labels(void) {
+    const uint8_t *v = &set.calib.saturation;
+    for (int i = 0; i < 6; i++) lv_label_set_text_fmt(calib_label[i], "%s  %u %%", calib_names[i], v[i]);
+}
+
+static void calib_apply(void) {
+    plat->calibrate(&set.calib);
+    lv_obj_invalidate(lv_screen_active());  // the frame buffers keep the old colours until all is drawn again
+}
+
+static void on_calib(lv_event_t *e) {
+    int i = (int)(uintptr_t)lv_event_get_user_data(e);
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) return plat->save(&set);
+    (&set.calib.saturation)[i] = (uint8_t)lv_slider_get_value(calib_slider[i]);
+    calib_labels();
+    calib_apply();
+}
+
+static void on_calib_reset(lv_event_t *e) {
+    (void)e;
+    set.calib = (dm_calib)DM_CALIB_NEUTRAL;
+    for (int i = 0; i < 6; i++) lv_slider_set_value(calib_slider[i], 100, LV_ANIM_OFF);
+    calib_labels();
+    calib_apply();
+    plat->save(&set);
+}
+
+static void build_colour_tab(lv_obj_t *t) {
+    lv_obj_t *left = box(t, 0, 0, 392, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(left, 2, 0);
+    for (int i = 0; i < 6; i++) {
+        calib_label[i] = text(left, "", small, C_MUTED, 0);
+        lv_obj_t *sl = calib_slider[i] = lv_slider_create(left);
+        lv_obj_set_size(sl, 352, 14);
+        lv_obj_set_style_margin_left(sl, 16, 0);
+        lv_obj_set_style_margin_top(sl, 8, 0);
+        lv_obj_set_style_margin_bottom(sl, 8, 0);
+        lv_obj_set_style_bg_opa(sl, LV_OPA_COVER, LV_PART_MAIN);
+        lv_slider_set_range(sl, dm_calib_min[i], dm_calib_max[i]);
+        lv_slider_set_value(sl, (&set.calib.saturation)[i], LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(sl, lv_color_hex(C_RAISED), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(sl, lv_color_hex(C_COMMAND), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(sl, lv_color_hex(C_TEXT), LV_PART_KNOB);
+        lv_obj_set_style_pad_all(sl, 8, LV_PART_KNOB);
+        lv_obj_add_event_cb(sl, on_calib, LV_EVENT_VALUE_CHANGED, (void *)(uintptr_t)i);
+        lv_obj_add_event_cb(sl, on_calib, LV_EVENT_RELEASED, (void *)(uintptr_t)i);
+    }
+    calib_labels();
+    // A grey ramp and the primary colours: grey must stay grey from black to white.
+    lv_obj_t *right = box(t, 0, 0, TAB_W - 392 - 24, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(right, 0, 0);
+    for (int i = 0; i < 8; i++) {
+        lv_obj_t *g = box(right, 0, 0, LV_PCT(100), 22, LV_FLEX_FLOW_ROW);
+        uint32_t v = (uint32_t)(i * 255 / 7);
+        lv_obj_set_style_bg_color(g, lv_color_hex(v << 16 | v << 8 | v), 0);
+        lv_obj_set_style_bg_opa(g, LV_OPA_COVER, 0);
+    }
+    static const uint32_t primaries[] = {0xFF0000, 0x00FF00, 0x0000FF, 0xF7EDDC};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *g = box(right, 0, 0, LV_PCT(100), 26, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_bg_color(g, lv_color_hex(primaries[i]), 0);
+        lv_obj_set_style_bg_opa(g, LV_OPA_COVER, 0);
+    }
+    lv_obj_t *reset = button(right, "Reset", C_RAISED, on_calib_reset, NULL);
+    lv_obj_set_size(reset, LV_PCT(100), 60);
+    lv_obj_set_style_margin_top(reset, 12, 0);
+}
+
+
 static lv_obj_t *tab(const char *name, lv_flex_flow_t flow) {
     lv_obj_t *t = lv_tabview_add_tab(page_settings, name);
     lv_obj_set_flex_flow(t, flow);
@@ -605,6 +684,8 @@ static void build_settings(void) {
     choice(t, "A tap on the screen", tap_map, &set.tap, TAB_W);
     choice(t, "The menu closes after", close_map, &set.menu_close, TAB_W);
     text(t, "Brightness and \"Screen off after\" are on the main page of the menu.", small, C_MUTED, TAB_W);
+
+    build_colour_tab(tab("Colour", LV_FLEX_FLOW_ROW));
 
     t = tab("Wi-Fi", LV_FLEX_FLOW_ROW);
     lv_obj_t *left = box(t, 0, 0, 236, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
@@ -725,6 +806,8 @@ void menu_init(const menu_platform *p, menu_settings s) {
     if (set.menu_close >= N(close_s)) set.menu_close = 0;
     if (set.tap > 1) set.tap = DM_TAP_NEXT_STATUS;
     if (!dm_pin_valid(set.pin)) memcpy(set.pin, DM_DEFAULT_PIN, sizeof DM_DEFAULT_PIN);
+    dm_calib_clamp(&set.calib);
+    plat->calibrate(&set.calib);
     font = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 26);
     small = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 20);
     // B612 has no LVGL symbols (keyboard keys): they come from Montserrat.

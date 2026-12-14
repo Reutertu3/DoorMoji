@@ -15,7 +15,7 @@ Technical English).
 - Do not change the hardware values in `main/board.c` (pins, timings) without a reason from `Doc/` or a test on
   the board. The hardware does not change.
 - Keep `main/proto.c`, `main/content.c`, `main/menu.c`, `main/pin.c`, `main/web.c`, `main/seq.c`,
-  `main/player.c`, `main/demo.c` and `main/effect.c` free of ESP-IDF calls. The simulator (`sim/`) compiles them on
+  `main/player.c`, `main/demo.c`, `main/effect.c`, `main/preset.c` and `main/calib.c` free of ESP-IDF calls. The simulator (`sim/`) compiles them on
   the computer. The platform supplies `dm_inflate`, the `menu_platform` and `web_platform` functions and the
   `dm_seq_store` of the sequence.
 - Put the values that a user can change before the build into `main/config.h`.

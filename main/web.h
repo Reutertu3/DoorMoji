@@ -29,7 +29,7 @@ typedef struct {
     const char *body;  // the page, or buf
     size_t len;
     char cookie[96];   // Set-Cookie, or empty
-    char buf[1536];
+    char buf[2048];
 } web_response;
 
 #define WEB_MAX_BODY (DM_MAX_PAYLOAD + 64)
