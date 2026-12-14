@@ -42,6 +42,7 @@ typedef struct {
 
 void menu_init(const menu_platform *p, menu_settings s);
 void menu_brightness(uint8_t level);  // the brightness from the phone
+void menu_calibrate(const dm_calib *c);  // the colours from the phone
 void menu_open(void);
 // True while a quick status or the built-in sequence shows: then a tap shows the next quick status.
 void menu_allow_tap(bool on);

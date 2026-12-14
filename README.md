@@ -112,6 +112,7 @@ The Settings page is behind a PIN of 4 to 8 digits. **Back** goes one page back.
 > [!TIP]
 > **Colour calibration:** Each panel drifts differently. If the grey ramp is not grey, decrease the gain of the
 > colour that is too strong. For example, decrease **Green** if the panel is green.
+> DoorMoji Studio can set the same values: **Settings** → **Screen colours**.
 
 **PIN rules**
 

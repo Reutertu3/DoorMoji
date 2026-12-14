@@ -260,6 +260,12 @@ static int apply(uint8_t type, const uint8_t *p, uint32_t len) {
         if (status == DM_OK) memcpy(dev_name, p, len), dev_name[len] = 0, printf("bluetooth: name %s\n", dev_name);
         return status;
     }
+    if (type == DM_CALIB) {
+        dm_calib c;
+        if (!dm_calib_parse(p, len, &c)) return DM_ERR_FORMAT;
+        menu_calibrate(&c);
+        return DM_OK;
+    }
     if (type == DM_PRESET) {
         int status = dm_preset_set(p, len);
         if (status == DM_OK) menu_presets_changed();

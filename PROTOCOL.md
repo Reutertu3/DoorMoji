@@ -61,6 +61,7 @@ The app sends one frame. Then it waits for the RESULT before it sends the next f
 | 0x08 | EFFECT | App → display |
 | 0x09 | RENAME | App → display |
 | 0x0A | PRESET | App → display |
+| 0x0B | CALIB | App → display |
 | 0x80 | RESULT | Display → app |
 
 ### TEXT (0x01)
@@ -171,6 +172,25 @@ Sets one of the 6 quick statuses of the touch menu and of the web page.
 - For the other types, *l* must be 1 or more. The display checks the content as for a TEXT, IMAGE or EFFECT message.
 - Content larger than 167 936 bytes gives SIZE. Make large images smaller, or use fewer colours.
 - The display does not show the content now. It shows it when a person touches the button.
+- An old firmware answers FORMAT.
+
+### CALIB (0x0B)
+
+Sets the colour calibration of the panel. The values are percent. 100 changes nothing.
+
+| Offset | Size | Content | Limits |
+| --- | --- | --- | --- |
+| 0 | 1 | Saturation | 0 to 200 |
+| 1 | 1 | Contrast | 50 to 150 |
+| 2 | 1 | Gamma | 50 to 200 |
+| 3 | 1 | Gain of red | 50 to 150 |
+| 4 | 1 | Gain of green | 50 to 150 |
+| 5 | 1 | Gain of blue | 50 to 150 |
+
+- The display shows the new colours immediately. It keeps them in NVS, as the **Colour** tab of the Settings page
+  does.
+- A length that is not 6, or a value out of its limits, gives FORMAT. The display then keeps the old values.
+- The display writes to NVS for each CALIB message. Send it when the user releases a slider, not for each step.
 - An old firmware answers FORMAT.
 
 ### Sequences: SEQ_BEGIN (0x05), SEQ_STEP (0x06), SEQ_END (0x07)

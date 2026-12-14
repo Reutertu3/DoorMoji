@@ -267,6 +267,14 @@ static void app_task(void *arg) {
                 ble_set_name(dev_name);
                 net_set_name(dev_name);
             }
+        } else if (m.type == DM_CALIB) {
+            dm_calib c;
+            if (dm_calib_parse(m.payload, m.len, &c)) {
+                lvgl_port_lock(0);
+                menu_calibrate(&c);
+                lvgl_port_unlock();
+                r = DM_OK;
+            }
         } else if (m.type == DM_PRESET) {
             r = dm_preset_set(m.payload, m.len);
             if (r == DM_OK) {

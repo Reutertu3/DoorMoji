@@ -9,6 +9,15 @@ void dm_calib_clamp(dm_calib *c) {
     for (int i = 0; i < 6; i++) v[i] = v[i] < dm_calib_min[i] ? dm_calib_min[i] : v[i] > dm_calib_max[i] ? dm_calib_max[i] : v[i];
 }
 
+bool dm_calib_parse(const uint8_t *p, uint32_t len, dm_calib *out) {
+    if (len != 6) return false;
+    for (int i = 0; i < 6; i++)
+        if (p[i] < dm_calib_min[i] || p[i] > dm_calib_max[i]) return false;
+    uint8_t *v = &out->saturation;
+    for (int i = 0; i < 6; i++) v[i] = p[i];
+    return true;
+}
+
 bool dm_calib_neutral(const dm_calib *c) {
     const uint8_t *v = &c->saturation;
     for (int i = 0; i < 6; i++)

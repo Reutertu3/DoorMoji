@@ -851,6 +851,16 @@ void menu_brightness(uint8_t level) {
     plat->save(&set);
 }
 
+void menu_calibrate(const dm_calib *c) {
+    set.calib = *c;
+    if (calib_slider[0]) {
+        for (int i = 0; i < 6; i++) lv_slider_set_value(calib_slider[i], (&set.calib.saturation)[i], LV_ANIM_OFF);
+        calib_labels();
+    }
+    calib_apply();
+    plat->save(&set);
+}
+
 int menu_set_pin(const uint8_t *p, uint32_t len) {
     char pin[DM_PIN_MAX + 1] = "";
     if (len < DM_PIN_MIN || len > DM_PIN_MAX) return DM_ERR_FORMAT;

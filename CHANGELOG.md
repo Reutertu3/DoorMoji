@@ -2,6 +2,15 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.1 (2026-12-14)
+
+Use it with DoorMoji Studio 0.5.1 or later.
+
+### New
+
+- **Colour calibration from the app.** DoorMoji Studio can set the saturation, the contrast, the gamma and the gain
+  of red, green and blue (PROTOCOL.md, CALIB). The **Colour** tab of the Settings page shows the new values.
+
 ## 0.2.0 (2026-12-14)
 
 Use it with DoorMoji Studio 0.5.0 or later.

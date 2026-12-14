@@ -19,6 +19,8 @@ extern const uint8_t dm_calib_min[6], dm_calib_max[6];
 
 // Values from flash or a slider into their limits.
 void dm_calib_clamp(dm_calib *c);
+// A CALIB payload: the 6 values in the order of the struct, each in its limits. False for any other payload.
+bool dm_calib_parse(const uint8_t *p, uint32_t len, dm_calib *out);
 bool dm_calib_neutral(const dm_calib *c);
 // The table: lut[c] is the colour that the panel gets for the RGB565 colour c.
 void dm_calib_lut(const dm_calib *c, uint16_t *lut);

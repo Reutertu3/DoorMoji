@@ -408,6 +408,12 @@ static void test_calib(void) {
     static uint16_t lut[65536];
     dm_calib c = DM_CALIB_NEUTRAL;
     assert(dm_calib_neutral(&c));
+    static const uint8_t ok[6] = {0, 150, 200, 50, 80, 150}, high[6] = {100, 151, 100, 100, 100, 100};
+    assert(dm_calib_parse(ok, 6, &c) && c.saturation == 0 && c.gamma == 200 && c.green == 80 && c.blue == 150);
+    dm_calib keep = c;
+    assert(!dm_calib_parse(high, 6, &c) && !dm_calib_parse(ok, 5, &c) && !dm_calib_parse(ok, 7, &c));
+    assert(memcmp(&c, &keep, sizeof c) == 0);  // a refused payload changes nothing
+    c = (dm_calib)DM_CALIB_NEUTRAL;
     dm_calib_lut(&c, lut);
     for (uint32_t i = 0; i < 65536; i++) assert(lut[i] == i);  // neutral changes no colour
     c.green = 80;  // less green: white loses green, red stays
