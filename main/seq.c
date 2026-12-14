@@ -329,7 +329,8 @@ void dm_transition_area(uint8_t kind, const uint16_t *from, const uint16_t *to, 
         break;
     }
     case DM_SLIDE: {
-        int off = (int)(t * W), split = W - off;  // x < split: the old screen moved left
+        // Ease in and out (smoothstep): the steps are small where the eye follows the screen.
+        int off = (int)(t * t * (3 - 2 * t) * W), split = W - off;  // x < split: the old screen moved left
         for (int y = y0; y <= y1; y++) {
             uint16_t *o = row_of(dst, stride, x0, y0, x0, y);
             if (x0 < split) {

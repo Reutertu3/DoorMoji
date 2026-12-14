@@ -2,6 +2,14 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.5 (2026-12-14)
+
+Use it with DoorMoji Studio 0.5.3 or later: its preview has the same Slide.
+
+### Changed
+
+- **Smoother Slide.** Slide eases in and out. The steps between the pictures are small at the start and at the end.
+
 ## 0.2.4 (2026-12-14)
 
 ### Changed

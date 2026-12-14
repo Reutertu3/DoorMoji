@@ -100,6 +100,12 @@ Fade, Dissolve and Blinds keep each pixel at its place. Outside the box where th
 change nothing (`dm_diff_box`). After the first picture, the player marks only this box. The first picture is the
 full screen, because the panel can show effects that the frozen pictures do not have.
 
+Slide eases in and out (smoothstep, `3t² − 2t³`). At a constant speed each picture moves the screen by the same
+large step, and the eye sees the steps. With the curve, the steps are small at the start and at the end, and large
+only in the middle, where the eye does not follow the movement. More pictures per second (subframes, interlaced
+rows) do not help: an interlaced row needs the old pixels of the other rows from PSRAM, and the panel shows at most
+41 pictures per second. Flip clock and Flip disc already ease: their flaps and discs turn with `cos(πt)`.
+
 ## Performance findings
 
 These measurements were made on the board in December 2026, with the firmware 0.2.1 and a test sequence that
