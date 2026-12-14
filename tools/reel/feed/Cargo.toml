@@ -1,0 +1,12 @@
+[package]
+name = "reel-feed"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# DoorMoji Studio at the tag that make.sh checks out: the same encoders as the app.
+[dependencies]
+doormoji-studio = { path = "../cache/studio" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[workspace]

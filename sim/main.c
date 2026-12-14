@@ -2,12 +2,16 @@
 // (the desktop build, or the Android emulator at 10.0.2.2) in place of Bluetooth.
 //
 //   doormoji-sim [--port 7777] [--web-port 8780] [--store FILE] [--settings FILE] [--sequence FILE]
-//                [--shot FILE.ppm] [--menu]
+//                [--shot FILE.ppm] [--menu] [--record FILE.mkv [--fps N] [--length MS] [--touch FILE]]
 //
 // The mouse is the touch screen: hold the button for 1 s to open the menu. --menu opens it at start.
 // The web page of the display is at http://127.0.0.1:8780 (web.c). Wi-Fi is simulated: any network, a password
 // of 8 or more characters connects.
 // --shot writes the screen to a PPM file after each new content (from the phone, the web page or the menu).
+// --record writes each frame to a lossless video (ffmpeg, FFV1) at N frames per second (default 60). The clock of
+// LVGL then counts frames, not real time, so no frame is lost; it never runs ahead of the real time. Each message
+// prints "rec MS TYPE" with the time in the video. --touch FILE: lines "MS X Y HOLD_MS", touches at video times in
+// place of the mouse. --length MS ends the recording and the simulator.
 #define _GNU_SOURCE  // strcasestr
 #include <SDL2/SDL.h>
 #include <arpa/inet.h>
@@ -35,7 +39,28 @@ static const char *seq_path = "doormoji-sim.seq", *studio_path;
 static int seq_fd = -1;
 static int client = -1, port = 7777, web_port = 8780;
 
-static uint32_t ticks(void) { return SDL_GetTicks(); }
+static FILE *rec;
+static uint32_t rec_ms;  // the time in the video
+
+static uint32_t ticks(void) { return rec ? rec_ms : SDL_GetTicks(); }
+
+static void rec_frame(void) {
+    lv_draw_buf_t *b = lv_display_get_buf_active(NULL);
+    for (int y = 0; b && y < DM_HEIGHT; y++) fwrite(b->data + (size_t)y * b->header.stride, 2, DM_WIDTH, rec);
+}
+
+static struct touch { uint32_t at, hold; int32_t x, y; } touches[256];
+static int n_touches;
+
+static void touch_read(lv_indev_t *i, lv_indev_data_t *d) {
+    (void)i;
+    static lv_point_t last;
+    d->state = LV_INDEV_STATE_RELEASED;
+    for (int k = 0; k < n_touches; k++)
+        if (rec_ms >= touches[k].at && rec_ms < touches[k].at + touches[k].hold)
+            last = (lv_point_t){touches[k].x, touches[k].y}, d->state = LV_INDEV_STATE_PRESSED;
+    d->point = last;
+}
 
 static void brightness(uint8_t level) {
     // The backlight: a black layer above all.
@@ -109,7 +134,8 @@ static bool seq_erase(uint32_t off, uint32_t n) {
     return true;
 }
 
-static uint32_t seed(void) { return (uint32_t)SDL_GetPerformanceCounter() | 1; }
+// A recording is the same each time: a fixed random order.
+static uint32_t seed(void) { return rec ? 0x2545F491u : (uint32_t)SDL_GetPerformanceCounter() | 1; }
 
 // The settings stay in a file, as in the NVS of the device.
 static void menu_save(const menu_settings *m) {
@@ -214,6 +240,7 @@ static void wifi_status(char *buf, size_t cap) {
 
 // A message from the phone or the web page. Returns a DM_ status.
 static int apply(uint8_t type, const uint8_t *p, uint32_t len) {
+    if (rec) printf("rec %u %u\n", rec_ms, type), fflush(stdout);
     if (type == DM_BRIGHTNESS && len == 1) {
         menu_brightness(p[0]);
         return DM_OK;
@@ -353,6 +380,9 @@ static int listen_on(int p) {
 
 int main(int argc, char **argv) {
     bool open_menu = false;
+    const char *rec_path = NULL, *touch_path = NULL;
+    int fps = 60;
+    uint32_t length_ms = UINT32_MAX;
     for (int i = 1; i < argc; i += 2) {
         if (!strcmp(argv[i], "--menu")) open_menu = true, i--;
         else if (i + 1 == argc) return fprintf(stderr, "%s needs a value\n", argv[i]), 2;
@@ -363,15 +393,41 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--store")) store_path = argv[i + 1];
         else if (!strcmp(argv[i], "--shot")) shot_path = argv[i + 1];
         else if (!strcmp(argv[i], "--studio")) studio_path = argv[i + 1];
+        else if (!strcmp(argv[i], "--record")) rec_path = argv[i + 1];
+        else if (!strcmp(argv[i], "--fps")) fps = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "--length")) length_ms = (uint32_t)atol(argv[i + 1]);
+        else if (!strcmp(argv[i], "--touch")) touch_path = argv[i + 1];
         else
             return fprintf(stderr, "usage: %s [--port N] [--web-port N] [--store FILE] [--settings FILE] "
-                                   "[--sequence FILE] [--shot FILE.ppm] [--studio studio.bin] [--menu]\n", argv[0]), 2;
+                                   "[--sequence FILE] [--shot FILE.ppm] [--studio studio.bin] [--menu] [--record FILE.mkv [--fps N] [--length MS] [--touch FILE]]\n", argv[0]), 2;
     }
+    if (rec_path) {
+        if (fps < 1 || fps > 240) return fprintf(stderr, "--fps: 1 to 240\n"), 2;
+        char cmd[1024];
+        snprintf(cmd, sizeof cmd,
+                 "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb565le -s %dx%d -r %d -i - -c:v ffv1 '%s'",
+                 DM_WIDTH, DM_HEIGHT, fps, rec_path);
+        if (!(rec = popen(cmd, "w"))) return perror("ffmpeg"), 1;
+    }
+    FILE *tf = touch_path ? fopen(touch_path, "r") : NULL;
+    if (touch_path && !tf) return perror(touch_path), 1;
+    while (tf && n_touches < (int)(sizeof touches / sizeof *touches)) {
+        struct touch *t = &touches[n_touches];
+        int got = fscanf(tf, "%u %d %d %u", &t->at, &t->x, &t->y, &t->hold);
+        if (got == EOF) break;
+        if (got != 4) return fprintf(stderr, "%s: line %d: MS X Y HOLD_MS\n", touch_path, n_touches + 1), 2;
+        n_touches++;
+    }
+    if (tf) fclose(tf);
     lv_init();
     lv_tick_set_cb(ticks);
     lv_display_t *disp = lv_sdl_window_create(DM_WIDTH, DM_HEIGHT);
     lv_sdl_window_set_title(disp, "DoorMoji simulator");
-    lv_sdl_mouse_create();
+    if (touch_path) {
+        lv_indev_t *t = lv_indev_create();
+        lv_indev_set_type(t, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(t, touch_read);
+    } else lv_sdl_mouse_create();
     content_init();
     static const menu_platform plat = {brightness,  menu_save,     menu_show,     menu_status, menu_forget,
                                        menu_allow,  wifi_scan,     wifi_networks, wifi_saved, wifi_connect, wifi_forget,
@@ -427,6 +483,16 @@ int main(int argc, char **argv) {
                 fflush(stdout);
             }
             break;
+        }
+        if (rec) {
+            static uint32_t start, frame;
+            if (!start) start = SDL_GetTicks();
+            while (SDL_GetTicks() - start < rec_ms) SDL_Delay(1);
+            lv_timer_handler();
+            rec_frame();
+            rec_ms = (uint32_t)((uint64_t)++frame * 1000 / (uint32_t)fps);
+            if (rec_ms >= length_ms) return pclose(rec) ? 1 : 0;
+            continue;
         }
         uint32_t wait = lv_timer_handler();
         SDL_Delay(wait > 10 ? 10 : wait);
