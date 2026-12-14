@@ -112,11 +112,15 @@ static bool store_load(void) {
 
 static menu_settings settings_load(void) {
     nvs_handle_t n;
-    menu_settings s = {.brightness = DM_DEFAULT_BRIGHTNESS, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN};
+    menu_settings s = {.brightness = DM_DEFAULT_BRIGHTNESS, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN,
+                       .grace = DM_DEFAULT_PIN_GRACE, .tap = DM_TAP_NEXT_STATUS, .menu_close = DM_DEFAULT_MENU_CLOSE};
     if (nvs_open("doormoji", NVS_READONLY, &n) == ESP_OK) {
         size_t len = sizeof s.pin;
         nvs_get_u8(n, "bright", &s.brightness);
         nvs_get_u8(n, "sleep", &s.sleep);
+        nvs_get_u8(n, "grace", &s.grace);
+        nvs_get_u8(n, "tap", &s.tap);
+        nvs_get_u8(n, "menuclose", &s.menu_close);
         if (nvs_get_str(n, "pin", s.pin, &len) != ESP_OK) memcpy(s.pin, DM_DEFAULT_PIN, sizeof DM_DEFAULT_PIN);
         nvs_close(n);
     }
@@ -128,6 +132,9 @@ static void settings_save(const menu_settings *s) {
     if (nvs_open("doormoji", NVS_READWRITE, &n) == ESP_OK) {
         nvs_set_u8(n, "bright", s->brightness);
         nvs_set_u8(n, "sleep", s->sleep);
+        nvs_set_u8(n, "grace", s->grace);
+        nvs_set_u8(n, "tap", s->tap);
+        nvs_set_u8(n, "menuclose", s->menu_close);
         nvs_set_str(n, "pin", s->pin);
         nvs_commit(n);
         nvs_close(n);
@@ -269,7 +276,7 @@ void app_main(void) {
     queue = xQueueCreate(1, sizeof(message));
     static const menu_platform plat = {board_backlight, settings_save,  menu_show,    menu_status,
                                        ble_forget_all,  ble_allow_pairing, net_scan, net_networks,
-                                       net_connect,     net_forget,     net_status};
+                                       net_saved,       net_connect,     net_forget,     net_status};
     lvgl_port_lock(0);
     content_init();
     menu_init(&plat, s);

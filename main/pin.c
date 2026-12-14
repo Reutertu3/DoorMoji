@@ -36,3 +36,7 @@ int dm_pin_check(dm_pin_guard *g, const char *entered, const char *stored, uint3
     }
     return DM_PIN_WRONG;
 }
+
+bool dm_pin_in_grace(bool unlocked, uint32_t last_ms, uint32_t grace_ms, uint32_t now_ms) {
+    return unlocked && grace_ms && now_ms - last_ms < grace_ms;
+}

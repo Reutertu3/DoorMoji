@@ -1,5 +1,5 @@
 // The touch menu: hold a finger on the screen (DM_LONG_PRESS_MS). It also turns the screen off after the set time
-// without a touch. The Settings page (Bluetooth, Wi-Fi, PIN) needs the PIN. Platform-neutral (the
+// without a touch. The Settings page (tabs: Display, Wi-Fi, Bluetooth, Security, Info) needs the PIN. Platform-neutral (the
 // simulator uses it). Call all functions with the LVGL lock held.
 #pragma once
 #include <stdbool.h>
@@ -12,6 +12,9 @@ typedef struct {
     uint8_t brightness;  // 0 off .. 255
     uint8_t sleep;       // index into the "Screen off after" choices; 0: never
     char pin[DM_PIN_MAX + 1];
+    uint8_t grace;       // index into the "Ask for the PIN again after" choices; 0: each time
+    uint8_t tap;         // 1: a tap on the screen shows the next quick status
+    uint8_t menu_close;  // index into the "Menu closes after" choices
 } menu_settings;
 
 typedef struct {
@@ -22,9 +25,12 @@ typedef struct {
     void (*status)(char *buf, size_t cap);  // lines for the status sections
     void (*forget_phones)(void);            // remove all bonds; disconnect the phone
     void (*allow_pairing)(void);            // open the pairing window again (DM_PAIRING_WINDOW_S)
-    // Wi-Fi. wifi_networks: the names of the last scan, one per line; false while the scan runs.
+    // Wi-Fi. wifi_networks: the names of the last scan, one per line; false while the scan runs. wifi_saved: the
+    // display has the password of the network (from a connection before). wifi_connect with password NULL uses
+    // the saved password. wifi_forget forgets the network in use.
     void (*wifi_scan)(void);
     bool (*wifi_networks)(char *buf, size_t cap);
+    bool (*wifi_saved)(const char *ssid);
     void (*wifi_connect)(const char *ssid, const char *password);
     void (*wifi_forget)(void);
     void (*wifi_status)(char *buf, size_t cap);  // the state, and the address of the web page when connected

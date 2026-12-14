@@ -74,6 +74,12 @@ static void player_test(const uint16_t *buf) {
     assert(*corner != red && *corner != blue && (*corner >> 11) > 0 && (*corner & 31) > 0);
     run(200);
     assert(*corner == blue && player_status(status, sizeof status) && strstr(status, "step 2 of 2"));
+    // The overlay went without a redraw: the screen is the same as a full redraw of the content.
+    static uint16_t full[DM_WIDTH * DM_HEIGHT];
+    memcpy(full, buf, sizeof full);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    assert(!memcmp(full, buf, sizeof full));
 
     // Screen off: the hold time stops.
     player_sleep(true);
@@ -91,19 +97,39 @@ static void player_test(const uint16_t *buf) {
 // After each step of the effects, the screen is the same as a full redraw: no particle stays behind.
 static void effect_test(uint16_t *buf) {
     static uint16_t full[DM_WIDTH * DM_HEIGHT];
-    const uint8_t msg[] = {4, DM_FX_SNOW, 10, DM_FX_FIREWORKS, 10, DM_FX_SPARKLE, 10, DM_FX_LIGHTS, 10,
-                           DM_TEXT, 255, 255, 255, 0, 0, 0, 48, 0, 0, 'H', 'i'};
-    assert(content_apply(DM_EFFECT, msg, sizeof msg) == DM_OK);
-    for (int k = 0; k < 40; k++) {
-        run(DM_FX_TICK_MS * 3);
-        memcpy(full, buf, sizeof full);
-        lv_obj_invalidate(lv_screen_active());
-        lv_refr_now(NULL);
-        assert(!memcmp(full, buf, sizeof full));
+    uint8_t msg[] = {2, DM_FX_SNOW, 10, DM_FX_SPARKLE, 10, DM_TEXT, 255, 255, 255, 0, 0, 0, 48, 0, 0, 'H', 'i'};
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) msg[1] = DM_FX_FIREWORKS, msg[3] = DM_FX_LIGHTS;
+        assert(content_apply(DM_EFFECT, msg, sizeof msg) == DM_OK);
+        for (int k = 0; k < 40; k++) {
+            run(DM_FX_TICK_MS * 3);
+            memcpy(full, buf, sizeof full);
+            lv_obj_invalidate(lv_screen_active());
+            lv_refr_now(NULL);
+            assert(!memcmp(full, buf, sizeof full));
+        }
     }
     int lit = 0;
     for (int i = 0; i < DM_WIDTH * DM_HEIGHT; i++) lit += buf[i] != 0;
     assert(lit > 2000);  // the text alone has fewer pixels
+
+    // Paused (the first picture of a transition): no effect. After the pause the effect starts again, and the
+    // screen is the same as a full redraw.
+    content_pause(true);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    lit = 0;
+    for (int i = 0; i < DM_WIDTH * DM_HEIGHT; i++) lit += buf[i] != 0;
+    assert(lit < 2000);
+    content_pause(false);
+    run(DM_FX_TICK_MS * 3);
+    memcpy(full, buf, sizeof full);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(NULL);
+    assert(!memcmp(full, buf, sizeof full));
+    lit = 0;
+    for (int i = 0; i < DM_WIDTH * DM_HEIGHT; i++) lit += buf[i] != 0;
+    assert(lit > 2000);
 
     // A new text without effect: the particles go.
     const uint8_t text[] = {255, 255, 255, 0, 0, 0, 48, 0, 0, ' '};
@@ -111,6 +137,8 @@ static void effect_test(uint16_t *buf) {
     run(DM_FX_TICK_MS * 3);
     for (int i = 0; i < DM_WIDTH * DM_HEIGHT; i++) assert(buf[i] == 0);
     assert(content_apply(DM_EFFECT, msg, 4) == DM_ERR_FORMAT);
+    msg[0] = 3;  // more than two effects
+    assert(content_apply(DM_EFFECT, msg, sizeof msg) == DM_ERR_FORMAT);
 }
 
 int main(void) {

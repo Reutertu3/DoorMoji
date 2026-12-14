@@ -21,3 +21,6 @@ Doc/
 .DS_Store
 doormoji-sim.settings
 doormoji-sim.seq
+
+# DoorMoji Studio for the browser (web.sh of DoorMoji Studio)
+studio-web/

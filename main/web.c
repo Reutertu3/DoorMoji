@@ -53,6 +53,44 @@ static void escape(char *out, size_t cap, const char *s) {
     out[o] = 0;
 }
 
+static uint32_t le32(const uint8_t *p) {
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+// One frame of the protocol, as on Bluetooth: the status of the RESULT.
+static int frame(const uint8_t *f, size_t n) {
+    if (n < DM_HEADER + 4 || f[0] != 'D' || f[1] != 'M') return DM_ERR_FORMAT;
+    uint32_t len = le32(f + 3);
+    if (len > DM_MAX_FRAME) return DM_ERR_SIZE;
+    if (n != DM_HEADER + len + 4) return DM_ERR_FORMAT;
+    if (le32(f + DM_HEADER + len) != dm_crc32(dm_crc32(0, f + 2, 5), f + DM_HEADER, len)) return DM_ERR_CRC;
+    if (f[2] == DM_RESULT) return DM_ERR_FORMAT;
+    return plat->apply(f[2], f + DM_HEADER, len);
+}
+
+bool web_asset_find(const uint8_t *h, size_t n, uint32_t size, const char *path, web_asset *a) {
+    size_t plen = strcspn(path, "?#");
+    if (!plen) path = "index.html", plen = 10;
+    if (n < 12 || memcmp(h, "DMW1", 4)) return false;
+    uint32_t count = le32(h + 4);
+    if (count > WEB_ASSET_MAX || n < 12 + 40 * (size_t)count) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        const char *name = (const char *)h + 12 + 40 * i;
+        if (!memchr(name, 0, 32) || strlen(name) != plen || memcmp(name, path, plen)) continue;
+        uint32_t off = le32((const uint8_t *)name + 32), len = le32((const uint8_t *)name + 36);
+        if (off > size || len > size - off) return false;
+        const char *ext = strrchr(name, '.');
+        ext = ext ? ext : "";
+        a->off = off, a->len = len, a->etag = le32(h + 8);
+        a->type = !strcmp(ext, ".html") ? "text/html; charset=utf-8"
+                : !strcmp(ext, ".js")   ? "text/javascript"
+                : !strcmp(ext, ".wasm") ? "application/wasm"
+                                        : "application/octet-stream";
+        return true;
+    }
+    return false;
+}
+
 static bool session_ok(const char *cookie, uint32_t now) {
     if (!token[0] || now - last_use > DM_WEB_SESSION_S * 1000u) {
         token[0] = 0;
@@ -138,6 +176,11 @@ static int handle(const char *method, const char *uri, const char *cookie, bool 
             return json(r, 400, "{\"error\":\"Unknown type.\"}");
         if (len > DM_MAX_PAYLOAD) return json(r, 200, "{\"status\":%d}", DM_ERR_SIZE);
         return json(r, 200, "{\"status\":%d}", plat->apply((uint8_t)type, body, (uint32_t)len));
+    }
+    if (!strcmp(api, "frame")) {
+        r->code = 200, r->type = "application/octet-stream", r->body = r->buf;
+        r->len = dm_result_frame((uint8_t *)r->buf, (uint8_t)frame(body, len));
+        return 0;
     }
     if (!strcmp(api, "sleep")) {
         if (len != 1 || body[0] < '0' || body[0] > '4') return json(r, 400, "{\"error\":\"Use 0 to 4.\"}");

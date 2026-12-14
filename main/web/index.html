@@ -19,7 +19,8 @@
   .row { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
   .row > label:first-child { width: 128px; color: var(--muted); }
   button, select, input, textarea { font: inherit; color: var(--text); }
-  button { min-height: 40px; padding: 0 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--raised); cursor: pointer; }
+  button, a.button { min-height: 40px; padding: 0 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--raised); cursor: pointer; }
+  a.button { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
   button:hover { background: var(--pressed); }
   button.primary { background: var(--fill); border-color: var(--fill); }
   button:disabled { opacity: .5; cursor: default; }
@@ -53,6 +54,7 @@
 
   <div id="app" class="hidden">
     <p id="message"></p>
+    <section><h2>DoorMoji Studio</h2><p class="note">Effects, sequences, emotes, layers and GIFs, as in the app.</p><a class="button" href="/studio/">Open DoorMoji Studio</a></section>
     <section>
       <h2>Show</h2>
       <div id="statuses" class="grid"></div>

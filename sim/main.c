@@ -31,7 +31,7 @@
 #include "web.h"
 
 static const char *store_path = "doormoji-sim.bin", *settings_path = "doormoji-sim.settings", *shot_path;
-static const char *seq_path = "doormoji-sim.seq";
+static const char *seq_path = "doormoji-sim.seq", *studio_path;
 static int seq_fd = -1;
 static int client = -1, port = 7777, web_port = 8780;
 
@@ -152,19 +152,21 @@ static void menu_allow(void) {
 }
 
 static menu_settings settings_load(void) {
-    menu_settings s = {.brightness = 255, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN};
+    const menu_settings d = {.brightness = 255, .sleep = DM_DEFAULT_SLEEP, .pin = DM_DEFAULT_PIN, .grace = DM_DEFAULT_PIN_GRACE, .tap = DM_TAP_NEXT_STATUS, .menu_close = DM_DEFAULT_MENU_CLOSE};
+    menu_settings s = d;
     FILE *f = fopen(settings_path, "rb");
     if (f) {
-        if (fread(&s, sizeof s, 1, f) != 1) s = (menu_settings){.brightness = 255, .pin = DM_DEFAULT_PIN};
+        if (fread(&s, sizeof s, 1, f) != 1) s = d;
         s.pin[DM_PIN_MAX] = 0;  // menu_init checks the rest
         fclose(f);
     }
     return s;
 }
 
-// Wi-Fi: a fixed list of networks; a scan takes 1.5 s, a connection 2 s.
+// Wi-Fi: a fixed list of networks; a scan takes 1.5 s, a connection 2 s. A password of 8 or more characters
+// connects; the networks with a connection are saved (in memory) as on the display.
 static uint32_t scan_at, connect_at;
-static char wifi_ssid[33];
+static char wifi_ssid[33], wifi_pass[65], saved[5][33 + 65];
 static enum { WIFI_OFF, WIFI_CONNECTING, WIFI_FAILED, WIFI_UP } wifi;
 
 static void wifi_scan(void) { scan_at = lv_tick_get(); }
@@ -175,16 +177,35 @@ static bool wifi_networks(char *buf, size_t cap) {
     return true;
 }
 
+static char *saved_entry(const char *ssid) {
+    for (int i = 0; i < 5; i++)
+        if (saved[i][0] && !strcmp(saved[i], ssid)) return saved[i];
+    return NULL;
+}
+
+static bool wifi_saved(const char *ssid) { return saved_entry(ssid) && !(wifi == WIFI_FAILED && !strcmp(ssid, wifi_ssid)); }
+
 static void wifi_connect(const char *ssid, const char *password) {
+    const char *s = saved_entry(ssid);
     snprintf(wifi_ssid, sizeof wifi_ssid, "%s", ssid);
-    wifi = strlen(password) >= 8 ? WIFI_CONNECTING : WIFI_FAILED;
+    snprintf(wifi_pass, sizeof wifi_pass, "%s", password ? password : s ? s + 33 : "");
+    wifi = strlen(wifi_pass) >= 8 ? WIFI_CONNECTING : WIFI_FAILED;
     connect_at = lv_tick_get();
 }
 
-static void wifi_forget(void) { wifi = WIFI_OFF; }
+static void wifi_forget(void) {
+    char *s = saved_entry(wifi_ssid);
+    if (s) s[0] = 0;
+    wifi = WIFI_OFF;
+}
 
 static void wifi_status(char *buf, size_t cap) {
-    if (wifi == WIFI_CONNECTING && lv_tick_elaps(connect_at) > 2000) wifi = WIFI_UP;
+    if (wifi == WIFI_CONNECTING && lv_tick_elaps(connect_at) > 2000) {
+        wifi = WIFI_UP;
+        char *s = saved_entry(wifi_ssid);
+        for (int i = 0; !s && i < 5; i++) s = saved[i][0] ? NULL : saved[i];
+        if (s) snprintf(s, 33, "%s", wifi_ssid), snprintf(s + 33, 65, "%s", wifi_pass);
+    }
     if (wifi == WIFI_OFF) snprintf(buf, cap, "Not connected.\nChoose a network.");
     else if (wifi == WIFI_FAILED) snprintf(buf, cap, "No connection to %s.\nCheck the password.", wifi_ssid);
     else if (wifi == WIFI_CONNECTING) snprintf(buf, cap, "Connecting to %s…", wifi_ssid);
@@ -247,6 +268,34 @@ static void send_all(int c, const void *p, size_t n) {
     }
 }
 
+// /studio/: the image of the partition "studio" (--studio FILE), as net.c serves it.
+static bool studio_serve(int c, const char *uri) {
+    if (strncmp(uri, "/studio", 7)) return false;
+    static uint8_t *img;
+    static long size;
+    FILE *f = img || !studio_path ? NULL : fopen(studio_path, "rb");
+    if (f && !fseek(f, 0, SEEK_END) && (size = ftell(f)) > 0 && (img = malloc((size_t)size))) {
+        rewind(f);
+        if (fread(img, 1, (size_t)size, f) != (size_t)size) free(img), img = NULL;
+    }
+    if (f) fclose(f);
+    web_asset a;
+    char out[256];
+    int n;
+    bool ok = false;
+    if (uri[7] != '/') n = snprintf(out, sizeof out, "HTTP/1.1 302 Found\r\nLocation: /studio/\r\nConnection: close\r\n\r\n");
+    else if (!img || !web_asset_find(img, (size_t)size, (uint32_t)size, uri + 8, &a))
+        n = snprintf(out, sizeof out, "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    else
+        ok = true, n = snprintf(out, sizeof out, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Encoding: gzip\r\n"
+                     "Content-Length: %lu\r\nConnection: close\r\n\r\n", a.type, (unsigned long)a.len);
+    send_all(c, out, (size_t)n);
+    if (ok) send_all(c, img + a.off, a.len);
+    printf("web: GET %s: %.3s\n", uri, out + 9);
+    fflush(stdout);
+    return true;
+}
+
 // One HTTP request per connection (Connection: close). Blocks for a short time: the page is on this computer.
 static void http_serve(int c) {
     struct timeval tv = {2, 0};
@@ -262,6 +311,7 @@ static void http_serve(int c) {
     }
     char method[8], uri[256], value[512];
     if (!end || sscanf(head, "%7s %255s", method, uri) != 2) return (void)close(c);
+    if (!strcmp(method, "GET") && studio_serve(c, uri)) return (void)close(c);
     size_t have = got - (size_t)(end + 4 - head);
     header(head, "\ncontent-length:", value, sizeof value);
     size_t len = (size_t)strtoul(value, NULL, 10);
@@ -312,9 +362,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--sequence")) seq_path = argv[i + 1];
         else if (!strcmp(argv[i], "--store")) store_path = argv[i + 1];
         else if (!strcmp(argv[i], "--shot")) shot_path = argv[i + 1];
+        else if (!strcmp(argv[i], "--studio")) studio_path = argv[i + 1];
         else
             return fprintf(stderr, "usage: %s [--port N] [--web-port N] [--store FILE] [--settings FILE] "
-                                   "[--sequence FILE] [--shot FILE.ppm] [--menu]\n", argv[0]), 2;
+                                   "[--sequence FILE] [--shot FILE.ppm] [--studio studio.bin] [--menu]\n", argv[0]), 2;
     }
     lv_init();
     lv_tick_set_cb(ticks);
@@ -323,7 +374,7 @@ int main(int argc, char **argv) {
     lv_sdl_mouse_create();
     content_init();
     static const menu_platform plat = {brightness,  menu_save,     menu_show,     menu_status, menu_forget,
-                                       menu_allow,  wifi_scan,     wifi_networks, wifi_connect, wifi_forget,
+                                       menu_allow,  wifi_scan,     wifi_networks, wifi_saved, wifi_connect, wifi_forget,
                                        wifi_status};
     menu_settings s = settings_load();
     brightness(s.brightness);

@@ -29,6 +29,12 @@ extern const size_t b612_bold_ttf_len;
 
 static const uint16_t sleep_s[] = {0, 60, 300, 900, 3600};
 static const char *const sleep_map[] = {"Never", "1 min", "5 min", "15 min", "1 h", ""};
+static const uint16_t grace_s[] = {0, 60, 300, 900, 3600};
+static const char *const grace_map[] = {"Each time", "1 min", "5 min", "15 min", "1 h", ""};
+static const uint16_t close_s[] = {30, 60, 120, 300};
+static const char *const close_map[] = {"30 s", "1 min", "2 min", "5 min", ""};
+static const char *const tap_map[] = {"Does nothing", "Next status", ""};
+enum { TAB_DISPLAY, TAB_WIFI, TAB_BT, TAB_SECURITY, TAB_INFO, TAB_KEEP };
 static const char *const keypad_map[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
                                          "Clear", "0", "OK", ""};
 
@@ -47,12 +53,12 @@ static const menu_platform *plat;
 static menu_settings set;
 #define MAX_NETWORKS 10
 
-static lv_obj_t *panel, *title, *bt_button, *page_main, *page_pin, *page_bt, *page_wifi, *page_pass;
-static lv_obj_t *status, *slider, *sleep_matrix, *pin_dots, *pin_message, *bt_status, *bt_message, *forget;
-static lv_obj_t *wifi_status, *wifi_list, *pass_area;
+static lv_obj_t *panel, *title, *top_button, *page_main, *page_pin, *page_settings, *page_pass;
+static lv_obj_t *status, *slider, *sleep_matrix, *pin_dots, *pin_message, *forget;
+static lv_obj_t *bt_status, *bt_message, *pin_note, *info, *wifi_status, *wifi_list, *wifi_forget, *pass_area;
 static lv_font_t *font, *small;
-static bool asleep, forget_armed, tap_allowed;
-static uint32_t slept_at, woke_at;
+static bool asleep, forget_armed, tap_allowed, unlocked;
+static uint32_t slept_at, woke_at, unlocked_at;
 static unsigned preset_shown = N(presets) - 1;  // the first tap shows the first quick status
 static dm_pin_guard guard;
 static pin_mode mode;
@@ -64,18 +70,28 @@ static lv_obj_t *text(lv_obj_t *parent, const char *s, lv_font_t *f, uint32_t co
 
 // --- Pages -----------------------------------------------------------------------------------------------------
 
+static bool visible(lv_obj_t *o) { return !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+// The button at the top: "Settings" on the main page, "Back" in Settings. Hidden on the other pages.
 static void show_page(lv_obj_t *page, const char *heading) {
-    lv_obj_t *pages[] = {page_main, page_pin, page_bt, page_wifi, page_pass};
+    lv_obj_t *pages[] = {page_main, page_pin, page_settings, page_pass};
     for (size_t i = 0; i < N(pages); i++)
         pages[i] == page ? lv_obj_remove_flag(pages[i], LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(pages[i], LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(title, heading);
-    if (page == page_main) lv_obj_remove_flag(bt_button, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(bt_button, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(lv_obj_get_child(top_button, 0), page == page_main ? "Settings" : "Back");
+    if (page == page_main || page == page_settings) lv_obj_remove_flag(top_button, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(top_button, LV_OBJ_FLAG_HIDDEN);
+}
+
+// After the PIN, Settings opens without the PIN for the grace time, counted from the last use of Settings.
+static bool in_grace(void) {
+    return dm_pin_in_grace(unlocked, unlocked_at, grace_s[set.grace] * 1000u, lv_tick_get());
 }
 
 // While the menu is open, the content below it stops: no effect, animation or sequence step is drawn under the menu.
-// Closing locks the Bluetooth page again: the next opening starts on the main page.
+// Closing locks Settings again (after the grace time): the next opening starts on the main page.
 static void close_menu(void) {
+    if (visible(page_settings) || visible(page_pass)) unlocked_at = lv_tick_get();
     if (!lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(false), player_sleep(false);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
     show_page(page_main, "DoorMoji");
@@ -104,6 +120,7 @@ static void refresh_status(void) {
     plat->status(buf, sizeof buf);
     lv_label_set_text(status, buf);
     lv_label_set_text(bt_status, buf);
+    lv_label_set_text(info, buf);
 }
 
 static void show_dots(void) {
@@ -128,19 +145,28 @@ static void open_pin(pin_mode m, const char *message) {
     if (m == PIN_UNLOCK && dm_pin_wait_ms(&guard, lv_tick_get())) show_wait(dm_pin_wait_ms(&guard, lv_tick_get()));
 }
 
-static void open_bt(const char *message) {
+static void refresh_wifi(void);
+static void scan(void);
+
+// Settings on a tab (or the tab that shows: TAB_KEEP). message: a result for the Bluetooth or Security tab.
+static void open_settings(int tab, const char *message) {
+    unlocked = true, unlocked_at = lv_tick_get();
     forget_armed = false;
     lv_label_set_text(lv_obj_get_child(forget, 0), "Forget all phones");
-    bool default_pin = !strcmp(set.pin, DM_DEFAULT_PIN);
-    lv_label_set_text(bt_message, message ? message : default_pin ? "The PIN is the default PIN. Change it." : "");
-    lv_obj_set_style_text_color(bt_message, lv_color_hex(message ? C_ENGAGED : C_CAUTION), 0);
+    lv_label_set_text(bt_message, tab == TAB_BT && message ? message : "");
+    bool default_pin = !strcmp(set.pin, DM_DEFAULT_PIN), note = tab == TAB_SECURITY && message;
+    lv_label_set_text(pin_note, note ? message : default_pin ? "The PIN is the default PIN. Change it." : "");
+    lv_obj_set_style_text_color(pin_note, lv_color_hex(note ? C_ENGAGED : C_CAUTION), 0);
+    if (tab != TAB_KEEP) lv_tabview_set_active(page_settings, (uint32_t)tab, LV_ANIM_OFF);
     refresh_status();
-    show_page(page_bt, "Settings");
+    refresh_wifi();
+    show_page(page_settings, "Settings");
+    if (lv_tabview_get_tab_active(page_settings) == TAB_WIFI && !scanning && !lv_obj_get_child_count(wifi_list)) scan();
 }
 
 static void on_network(lv_event_t *e);
 
-// The names of the last scan as buttons.
+// The names of the last scan as buttons. A saved network (with a check mark) connects without the password.
 static void fill_networks(const char *names) {
     lv_obj_clean(wifi_list);
     int n = 0;
@@ -153,7 +179,8 @@ static void fill_networks(const char *names) {
         lv_obj_set_style_bg_color(b, lv_color_hex(C_PRESSED), LV_STATE_PRESSED);
         lv_obj_set_style_shadow_width(b, 0, 0);
         lv_obj_t *l = lv_label_create(b);
-        lv_label_set_text(l, networks[n]);
+        if (plat->wifi_saved(networks[n])) lv_label_set_text_fmt(l, "%s  " LV_SYMBOL_OK, networks[n]);
+        else lv_label_set_text(l, networks[n]);
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_obj_set_width(l, LV_PCT(100));
         lv_obj_set_style_text_font(l, small, 0);
@@ -170,6 +197,8 @@ static void refresh_wifi(void) {
     char buf[200];
     plat->wifi_status(buf, sizeof buf);
     lv_label_set_text(wifi_status, buf);
+    if (!strncmp(buf, "Not connected", 13)) lv_obj_add_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
     if (!scanning) return;
     char names[MAX_NETWORKS * 34];
     if (plat->wifi_networks(names, sizeof names)) scanning = false, fill_networks(names);
@@ -182,11 +211,6 @@ static void scan(void) {
     plat->wifi_scan();
 }
 
-static void open_wifi(void) {
-    refresh_wifi();
-    show_page(page_wifi, "Wi-Fi");
-    if (!scanning && !lv_obj_get_child_count(wifi_list)) scan();
-}
 
 static void tick(lv_timer_t *t) {
     (void)t;
@@ -197,9 +221,9 @@ static void tick(lv_timer_t *t) {
         return;
     }
     bool open = !lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN);
-    if (open && idle > DM_MENU_IDLE_S * 1000u) close_menu();
+    if (open && idle > close_s[set.menu_close] * 1000u) close_menu();
     else if (open) refresh_status();
-    if (open && !lv_obj_has_flag(page_wifi, LV_OBJ_FLAG_HIDDEN)) refresh_wifi();
+    if (open && visible(page_settings) && lv_tabview_get_tab_active(page_settings) == TAB_WIFI) refresh_wifi();
     if (open && mode == PIN_UNLOCK && !lv_obj_has_flag(page_pin, LV_OBJ_FLAG_HIDDEN)) {
         uint32_t w = dm_pin_wait_ms(&guard, lv_tick_get());
         if (w) show_wait(w);
@@ -220,14 +244,18 @@ static void on_close(lv_event_t *e) {
     close_menu();
 }
 
+// Back from the keypad: to Settings when the PIN changes, else to the main page.
 static void on_back(lv_event_t *e) {
     (void)e;
-    show_page(page_main, "DoorMoji");
+    if (mode == PIN_UNLOCK) show_page(page_main, "DoorMoji");
+    else open_settings(TAB_SECURITY, NULL);
 }
 
-static void on_bluetooth(lv_event_t *e) {
+static void on_top(lv_event_t *e) {
     (void)e;
-    open_pin(PIN_UNLOCK, "");
+    if (visible(page_settings)) unlocked_at = lv_tick_get(), show_page(page_main, "DoorMoji");
+    else if (in_grace()) open_settings(TAB_KEEP, NULL);
+    else open_pin(PIN_UNLOCK, "");
 }
 
 static void on_off(lv_event_t *e) {
@@ -255,7 +283,7 @@ static void on_preset(lv_event_t *e) {
 // change the status.
 static void on_tap(lv_event_t *e) {
     (void)e;
-    if (DM_TAP_NEXT_STATUS && tap_allowed && !asleep && lv_tick_elaps(woke_at) > DM_LONG_PRESS_MS)
+    if (set.tap && tap_allowed && !asleep && lv_tick_elaps(woke_at) > DM_LONG_PRESS_MS)
         show_preset((preset_shown + 1) % N(presets));
 }
 
@@ -269,6 +297,16 @@ static void on_sleep(lv_event_t *e) {
     uint32_t i = lv_buttonmatrix_get_selected_button(lv_event_get_target(e));
     if (i >= N(sleep_s)) return;
     set.sleep = (uint8_t)i;
+    plat->save(&set);
+}
+
+// The choice matrices of Settings: the user data is the setting.
+static void on_choice(lv_event_t *e) {
+    uint32_t i = lv_buttonmatrix_get_selected_button(lv_event_get_target(e));
+    uint8_t *v = lv_event_get_user_data(e);
+    size_t n = v == &set.grace ? N(grace_s) : v == &set.menu_close ? N(close_s) : 2;
+    if (i >= n) return;
+    *v = (uint8_t)i;
     plat->save(&set);
 }
 
@@ -287,7 +325,7 @@ static void on_key(lv_event_t *e) {
         memset(entered, 0, sizeof entered);
         uint32_t w = dm_pin_wait_ms(&guard, lv_tick_get());
         if (r == DM_PIN_OK) {
-            open_bt(NULL);
+            open_settings(TAB_KEEP, NULL);
             return;
         }
         if (w) show_wait(w);
@@ -304,7 +342,7 @@ static void on_key(lv_event_t *e) {
     } else if (!strcmp(entered, new_pin)) {
         memcpy(set.pin, new_pin, sizeof set.pin);
         plat->save(&set);
-        open_bt("The PIN is changed.");
+        open_settings(TAB_SECURITY, "The PIN is changed.");
         return;
     } else {
         open_pin(PIN_NEW, "The two PINs are not the same.\nStart again.");
@@ -318,7 +356,7 @@ static void on_allow(lv_event_t *e) {
     plat->allow_pairing();
     char m[64];
     snprintf(m, sizeof m, "A new phone can pair for %d s.", DM_PAIRING_WINDOW_S);
-    open_bt(m);
+    open_settings(TAB_BT, m);
 }
 
 // Two taps: one tap must not remove all phones.
@@ -330,7 +368,7 @@ static void on_forget(lv_event_t *e) {
         return;
     }
     plat->forget_phones();
-    open_bt("All phones are forgotten.\nA new phone can pair now.");
+    open_settings(TAB_BT, "All phones are forgotten.\nA new phone can pair now.");
 }
 
 static void on_change_pin(lv_event_t *e) {
@@ -338,9 +376,12 @@ static void on_change_pin(lv_event_t *e) {
     open_pin(PIN_NEW, "Type a new PIN: 4 to 8 digits.");
 }
 
-static void on_wifi(lv_event_t *e) {
+static void on_tab(lv_event_t *e) {
     (void)e;
-    open_wifi();
+    if (lv_tabview_get_tab_active(page_settings) == TAB_WIFI) {
+        refresh_wifi();
+        if (!scanning && !lv_obj_get_child_count(wifi_list)) scan();
+    }
 }
 
 static void on_scan(lv_event_t *e) {
@@ -357,6 +398,11 @@ static void on_wifi_forget(lv_event_t *e) {
 static void on_network(lv_event_t *e) {
     unsigned i = (unsigned)(uintptr_t)lv_event_get_user_data(e);
     memcpy(ssid, networks[i], sizeof ssid);
+    if (plat->wifi_saved(ssid)) {
+        plat->wifi_connect(ssid, NULL);
+        refresh_wifi();
+        return;
+    }
     lv_textarea_set_text(pass_area, "");
     char heading[64];
     snprintf(heading, sizeof heading, "Password: %s", ssid);
@@ -369,12 +415,7 @@ static void on_keyboard(lv_event_t *e) {
         plat->wifi_connect(ssid, lv_textarea_get_text(pass_area));
         lv_textarea_set_text(pass_area, "");
     }
-    open_wifi();
-}
-
-static void on_back_settings(lv_event_t *e) {
-    (void)e;
-    open_bt(NULL);
+    open_settings(TAB_WIFI, NULL);
 }
 
 // --- Construction ----------------------------------------------------------------------------------------------
@@ -511,36 +552,100 @@ static void build_pin(void) {
     lv_obj_add_event_cb(keys, on_key, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
-static void build_bt(void) {
-    page_bt = page();
-    lv_obj_t *left = box(page_bt, 0, 0, 340, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
-    bt_status = text(left, "", small, C_TEXT, 340);
-    bt_message = text(left, "", small, C_ENGAGED, 340);
-    lv_obj_set_flex_grow(bt_message, 1);
-    lv_obj_set_size(button(left, "Back", C_RAISED, on_back, NULL), 160, 64);
-    lv_obj_t *right = box(page_bt, 0, 0, 388, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
-    char allow[48];
-    snprintf(allow, sizeof allow, "Allow a new phone (%d s)", DM_PAIRING_WINDOW_S);
-    lv_obj_set_size(button(right, allow, C_RAISED, on_allow, NULL), 388, 72);
-    forget = button(right, "Forget all phones", C_COMMAND_FILL, on_forget, NULL);
-    lv_obj_set_size(forget, 388, 72);
-    lv_obj_set_size(button(right, "Change PIN", C_RAISED, on_change_pin, NULL), 388, 72);
-    lv_obj_set_size(button(right, "Wi-Fi", C_RAISED, on_wifi, NULL), 388, 72);
+// A row of choices; the one of *value is checked. on_choice saves it.
+static lv_obj_t *choice(lv_obj_t *parent, const char *label, const char *const *map, uint8_t *value, int w) {
+    text(parent, label, small, C_MUTED, 0);
+    lv_obj_t *m = matrix(parent, map, w, 60);
+    lv_obj_set_style_pad_column(m, 4, 0);
+    lv_obj_set_style_text_font(m, small, LV_PART_ITEMS);
+    lv_buttonmatrix_set_button_ctrl_all(m, LV_BUTTONMATRIX_CTRL_CHECKABLE);
+    lv_buttonmatrix_set_one_checked(m, true);
+    lv_buttonmatrix_set_button_ctrl(m, *value, LV_BUTTONMATRIX_CTRL_CHECKED);
+    lv_obj_add_event_cb(m, on_choice, LV_EVENT_VALUE_CHANGED, value);
+    return m;
 }
 
-static void build_wifi(void) {
-    page_wifi = page();
-    lv_obj_t *left = box(page_wifi, 0, 0, 340, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
-    wifi_status = text(left, "", small, C_TEXT, 340);
+#define TAB_BAR 176
+#define TAB_W (DM_WIDTH - TAB_BAR - 48)  // the content of a tab, without its padding
+
+static lv_obj_t *tab(const char *name, lv_flex_flow_t flow) {
+    lv_obj_t *t = lv_tabview_add_tab(page_settings, name);
+    lv_obj_set_flex_flow(t, flow);
+    lv_obj_set_style_pad_all(t, 0, 0);
+    lv_obj_set_style_pad_left(t, 24, 0);
+    lv_obj_set_style_pad_right(t, 24, 0);
+    lv_obj_set_style_pad_bottom(t, 16, 0);
+    lv_obj_set_style_pad_row(t, 12, 0);
+    lv_obj_set_style_pad_column(t, 24, 0);
+    return t;
+}
+
+static void build_settings(void) {
+    page_settings = lv_tabview_create(panel);
+    lv_obj_set_pos(page_settings, 0, TOP);
+    lv_obj_set_size(page_settings, DM_WIDTH, DM_HEIGHT - TOP);
+    lv_tabview_set_tab_bar_position(page_settings, LV_DIR_LEFT);
+    lv_tabview_set_tab_bar_size(page_settings, TAB_BAR);
+    lv_obj_set_style_bg_opa(page_settings, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(lv_tabview_get_content(page_settings), LV_OBJ_FLAG_SCROLLABLE);  // no swipe between tabs
+    lv_obj_add_event_cb(page_settings, on_tab, LV_EVENT_VALUE_CHANGED, NULL);
+
+    lv_obj_t *t = tab("Display", LV_FLEX_FLOW_COLUMN);
+    choice(t, "A tap on the screen", tap_map, &set.tap, TAB_W);
+    choice(t, "The menu closes after", close_map, &set.menu_close, TAB_W);
+    text(t, "Brightness and \"Screen off after\" are on the main page of the menu.", small, C_MUTED, TAB_W);
+
+    t = tab("Wi-Fi", LV_FLEX_FLOW_ROW);
+    lv_obj_t *left = box(t, 0, 0, 236, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    wifi_status = text(left, "", small, C_TEXT, 236);
     lv_obj_set_flex_grow(wifi_status, 1);
-    lv_obj_set_size(button(left, "Forget Wi-Fi", C_COMMAND_FILL, on_wifi_forget, NULL), 340, 64);
-    lv_obj_set_size(button(left, "Back", C_RAISED, on_back_settings, NULL), 160, 64);
-    lv_obj_t *right = box(page_wifi, 0, 0, 388, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_size(button(right, "Search networks", C_RAISED, on_scan, NULL), 388, 64);
-    wifi_list = box(right, 0, 0, 388, 0, LV_FLEX_FLOW_COLUMN);
+    text(left, LV_SYMBOL_OK " the display has the password.", small, C_MUTED, 236);
+    wifi_forget = button(left, "Forget this network", C_COMMAND_FILL, on_wifi_forget, NULL);
+    lv_obj_set_size(wifi_forget, 236, 64);
+    lv_obj_set_style_text_font(wifi_forget, small, 0);
+    lv_obj_t *right = box(t, 0, 0, TAB_W - 236 - 24, LV_PCT(100), LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_size(button(right, "Search networks", C_RAISED, on_scan, NULL), TAB_W - 236 - 24, 60);
+    wifi_list = box(right, 0, 0, TAB_W - 236 - 24, 0, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_grow(wifi_list, 1);
     lv_obj_set_style_pad_row(wifi_list, 8, 0);
     lv_obj_add_flag(wifi_list, LV_OBJ_FLAG_SCROLLABLE);
+
+    t = tab("Bluetooth", LV_FLEX_FLOW_COLUMN);
+    char allow[48];
+    snprintf(allow, sizeof allow, "Allow a new phone (%d s)", DM_PAIRING_WINDOW_S);
+    lv_obj_t *row = box(t, 0, 0, TAB_W, 72, LV_FLEX_FLOW_ROW);
+    lv_obj_set_size(button(row, allow, C_RAISED, on_allow, NULL), (TAB_W - 12) / 2, 72);
+    forget = button(row, "Forget all phones", C_COMMAND_FILL, on_forget, NULL);
+    lv_obj_set_size(forget, (TAB_W - 12) / 2, 72);
+    lv_obj_set_style_text_font(lv_obj_get_child(row, 0), small, 0), lv_obj_set_style_text_font(forget, small, 0);
+    bt_message = text(t, "", small, C_ENGAGED, TAB_W);
+    bt_status = text(t, "", small, C_TEXT, TAB_W);
+
+    t = tab("Security", LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_size(button(t, "Change PIN", C_RAISED, on_change_pin, NULL), 280, 64);
+    pin_note = text(t, "", small, C_CAUTION, TAB_W);
+    choice(t, "Ask for the PIN again after", grace_map, &set.grace, TAB_W);
+    text(t, "In this time after the PIN, Settings opens without the PIN. A person at the door can open it then.",
+         small, C_MUTED, TAB_W);
+
+    t = tab("Info", LV_FLEX_FLOW_COLUMN);
+    info = text(t, "", small, C_TEXT, TAB_W);
+
+    lv_obj_t *bar = lv_tabview_get_tab_bar(page_settings);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_pad_left(bar, 16, 0);
+    lv_obj_set_style_pad_row(bar, 8, 0);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(bar); i++) {
+        lv_obj_t *b = lv_obj_get_child(bar, (int32_t)i);
+        style_button(b, C_RAISED);
+        lv_obj_set_style_text_font(b, small, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, lv_color_hex(C_COMMAND_FILL), LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(b, lv_color_hex(C_TEXT), LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(b, 0, LV_STATE_CHECKED);
+        lv_obj_set_style_margin_right(b, 8, 0);
+    }
 }
 
 // A WPA password can have each printable ASCII character: the letters pages and the symbols page have all of
@@ -605,6 +710,9 @@ static void build_password(void) {
 void menu_init(const menu_platform *p, menu_settings s) {
     plat = p, set = s;
     if (set.sleep >= N(sleep_s)) set.sleep = 0;
+    if (set.grace >= N(grace_s)) set.grace = 0;
+    if (set.menu_close >= N(close_s)) set.menu_close = 0;
+    if (set.tap > 1) set.tap = DM_TAP_NEXT_STATUS;
     if (!dm_pin_valid(set.pin)) memcpy(set.pin, DM_DEFAULT_PIN, sizeof DM_DEFAULT_PIN);
     font = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 26);
     small = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 20);
@@ -631,14 +739,13 @@ void menu_init(const menu_platform *p, menu_settings s) {
     lv_obj_t *close = button(panel, "Close", C_RAISED, on_close, NULL);
     lv_obj_set_size(close, 140, 56);
     lv_obj_align(close, LV_ALIGN_TOP_RIGHT, -16, 8);
-    bt_button = button(panel, "Settings", C_RAISED, on_bluetooth, NULL);
-    lv_obj_set_size(bt_button, 180, 56);
-    lv_obj_align(bt_button, LV_ALIGN_TOP_RIGHT, -168, 8);
+    top_button = button(panel, "Settings", C_RAISED, on_top, NULL);
+    lv_obj_set_size(top_button, 180, 56);
+    lv_obj_align(top_button, LV_ALIGN_TOP_RIGHT, -168, 8);
 
     build_main();
     build_pin();
-    build_bt();
-    build_wifi();
+    build_settings();
     build_password();
     close_menu();
 }

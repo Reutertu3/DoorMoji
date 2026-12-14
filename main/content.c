@@ -293,9 +293,21 @@ void content_sleep(bool off) {
 
 lv_obj_t *content_root(void) { return root; }
 
+// The effect is not in the paused picture (the first picture of a transition), as in the app. After the pause it
+// starts again: the first step draws only the areas of its rectangles, not the full screen.
 void content_pause(bool on) {
+    static bool paused;
+    if (on == paused) return;
+    paused = on;
     if (timer) on ? lv_timer_pause(timer) : lv_timer_resume(timer);
-    if (fx_timer) on ? lv_timer_pause(fx_timer) : lv_timer_resume(fx_timer);
+    if (!fx_timer) return;
+    if (on) {
+        lv_timer_pause(fx_timer);
+        n_items = 0;
+    } else {
+        fx_start_ms = lv_tick_get(), fx_steps = 0;
+        lv_timer_resume(fx_timer);
+    }
 }
 
 void content_notice(const char *text) {

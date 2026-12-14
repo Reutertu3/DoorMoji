@@ -198,17 +198,37 @@ static uint16_t shade(uint16_t c, unsigned k) {
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
-static void copy_rect(uint16_t *out, const uint16_t *src, int x0, int y0, int w, int h) {
-    for (int y = y0; y < y0 + h; y++) memcpy(out + (size_t)y * W + x0, src + (size_t)y * W + x0, (size_t)w * 2);
-}
-
 static float disc_lt(int cx, int cy, float t) {
     float delay = (float)cx / COLS * 0.6f + (float)(hash((uint32_t)(cy * COLS + cx)) % 100) / 1000.0f;
     return clamp01((t - delay) / 0.3f);
 }
 
+static float card_lt(int c, float t) { return clamp01((t - (float)c / CARDS * 0.3f) / 0.7f); }
+
+// Rows 0 to n - 1 of each slat show the new screen.
+static int slat_rows(float t) {
+    int n = (int)ceilf(t * SLAT);
+    return t <= 0 ? 0 : n > SLAT ? SLAT : n;
+}
+
+static uint16_t *row_of(uint16_t *dst, int stride, int x0, int y0, int x, int y) {
+    return dst + (ptrdiff_t)(y - y0) * stride + (x - x0);
+}
+
+// Pixels x0..x1 of row y of src into dst.
+static void copy_run(uint16_t *dst, const uint16_t *src, int y, int x0, int x1) {
+    memcpy(dst, src + (size_t)y * W + x0, (size_t)(x1 - x0 + 1) * 2);
+}
+
 // A disc that turns about its vertical axis: narrower with cos, the old face first, black behind it.
-static void draw_disc(const uint16_t *from, const uint16_t *to, uint16_t *out, int cx, int cy, float lt) {
+static void disc_area(const uint16_t *from, const uint16_t *to, uint16_t *dst, int stride, int cx, int cy, float lt,
+                      const int r[4]) {
+    int ax = cx * CELL > r[0] ? cx * CELL : r[0], bx = cx * CELL + CELL - 1 < r[2] ? cx * CELL + CELL - 1 : r[2];
+    int ay = cy * CELL > r[1] ? cy * CELL : r[1], by = cy * CELL + CELL - 1 < r[3] ? cy * CELL + CELL - 1 : r[3];
+    if (lt <= 0) {
+        for (int y = ay; y <= by; y++) copy_run(row_of(dst, stride, r[0], r[1], ax, y), from, y, ax, bx);
+        return;
+    }
     float k = fabsf(cosf(PI_F * lt)), half = CELL / 2.0f;
     const uint16_t *src = lt < 0.5f ? from : to;
     unsigned sk = (unsigned)((0.6f + 0.4f * k) * 256);
@@ -217,25 +237,29 @@ static void draw_disc(const uint16_t *from, const uint16_t *to, uint16_t *out, i
         float d = i - half + 0.5f, x = cx * CELL + half + d / (k > 1e-3f ? k : 1e-3f);
         sx[i] = fabsf(d) > k * half ? -1 : x < 0 ? 0 : x > W - 1 ? W - 1 : (int)x;
     }
-    for (int y = cy * CELL; y < (cy + 1) * CELL; y++) {
-        uint16_t *o = out + (size_t)y * W + cx * CELL;
+    for (int y = ay; y <= by; y++) {
+        uint16_t *o = row_of(dst, stride, r[0], r[1], ax, y);
         const uint16_t *s = src + (size_t)y * W;
-        for (int i = 0; i < CELL; i++) o[i] = sx[i] < 0 ? 0 : shade(s[sx[i]], sk);
+        for (int x = ax; x <= bx; x++) {
+            int i = x - cx * CELL;
+            *o++ = sx[i] < 0 ? 0 : shade(s[sx[i]], sk);
+        }
     }
 }
 
-static float card_lt(int c, float t) { return clamp01((t - (float)c / CARDS * 0.3f) / 0.7f); }
-
-// The top half of the old card falls down over the bottom half; behind it the new card shows.
-static void draw_card(const uint16_t *from, const uint16_t *to, uint16_t *out, int c, float lt) {
-    const int mid = H / 2, x0 = c * CARD;
+// The top half of the old card falls down over the bottom half; behind it the new card shows. Black lines between
+// the cards during all of the transition.
+static void card_area(const uint16_t *from, const uint16_t *to, uint16_t *dst, int stride, int c, float lt,
+                      const int r[4]) {
+    const int mid = H / 2, cx0 = c * CARD;
     const float midf = (float)mid, bottom = (float)(H - mid);
-    for (int y = 0; y < H; y++) {
-        uint16_t *o = out + (size_t)y * W + x0;
+    int ax = cx0 > r[0] ? cx0 : r[0], bx = cx0 + CARD - 1 < r[2] ? cx0 + CARD - 1 : r[2];
+    for (int y = r[1]; y <= r[3]; y++) {
+        uint16_t *o = row_of(dst, stride, r[0], r[1], ax, y);
         const uint16_t *src;
         unsigned sk = 256;
         if (y == mid && lt > 0 && lt < 1) {
-            memset(o, 0, CARD * 2);
+            memset(o, 0, (size_t)(bx - ax + 1) * 2);
             continue;
         }
         if (y < mid) {
@@ -257,56 +281,91 @@ static void draw_card(const uint16_t *from, const uint16_t *to, uint16_t *out, i
                 src = from + (size_t)y * W;
             }
         }
-        if (sk >= 256) memcpy(o, src + x0, CARD * 2);
+        if (sk >= 256) memcpy(o, src + ax, (size_t)(bx - ax + 1) * 2);
         else
-            for (int x = 0; x < CARD; x++) o[x] = shade(src[x0 + x], sk);
+            for (int x = ax; x <= bx; x++) *o++ = shade(src[x], sk);
+        if (c > 0 && ax == cx0) row_of(dst, stride, r[0], r[1], ax, y)[0] = 0;
     }
-    if (c > 0)
-        for (int y = 0; y < H; y++) out[(size_t)y * W + x0] = 0;  // the line between two cards
 }
 
-// Rows 0 to n - 1 of each slat show the new screen.
-static int slat_rows(float t) {
-    int n = (int)ceilf(t * SLAT);
-    return t <= 0 ? 0 : n > SLAT ? SLAT : n;
-}
-
-void dm_transition(uint8_t kind, const uint16_t *from, const uint16_t *to, uint16_t *out, float t0, float t1,
-                   dm_dirty_fn dirty, void *ctx) {
-    if (t1 <= t0 || t1 <= 0) return;
-    if (t1 >= 1 || kind == DM_CUT || kind >= DM_TRANSITIONS) {
-        memcpy(out, to, (size_t)W * H * 2);
-        dirty(ctx, 0, 0, W - 1, H - 1);
+void dm_transition_area(uint8_t kind, const uint16_t *from, const uint16_t *to, float t, uint16_t *dst, int stride,
+                        int x0, int y0, int x1, int y1) {
+    x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > W - 1 ? W - 1 : x1, y1 = y1 > H - 1 ? H - 1 : y1;
+    if (x1 < x0 || y1 < y0) return;
+    const int r[4] = {x0, y0, x1, y1};
+    if (t <= 0 || t >= 1 || kind == DM_CUT || kind >= DM_TRANSITIONS) {
+        const uint16_t *src = t <= 0 && kind != DM_CUT && kind < DM_TRANSITIONS ? from : to;
+        for (int y = y0; y <= y1; y++) copy_run(row_of(dst, stride, x0, y0, x0, y), src, y, x0, x1);
         return;
     }
     switch (kind) {
     case DM_FADE: {
-        unsigned a = (unsigned)(t1 * 256), b = 256 - a;
-        for (size_t i = 0; i < (size_t)W * H; i++) {
-            unsigned f = from[i], g = to[i];
-            out[i] = (uint16_t)((((f >> 11) * b + (g >> 11) * a) >> 8) << 11 |
-                                ((((f >> 5) & 63) * b + ((g >> 5) & 63) * a) >> 8) << 5 |
-                                (((f & 31) * b + (g & 31) * a) >> 8));
+        unsigned a = (unsigned)(t * 256), b = 256 - a;
+        for (int y = y0; y <= y1; y++) {
+            uint16_t *o = row_of(dst, stride, x0, y0, x0, y);
+            for (int x = x0; x <= x1; x++) {
+                unsigned f = from[(size_t)y * W + x], g = to[(size_t)y * W + x];
+                *o++ = (uint16_t)((((f >> 11) * b + (g >> 11) * a) >> 8) << 11 |
+                                  ((((f >> 5) & 63) * b + ((g >> 5) & 63) * a) >> 8) << 5 |
+                                  (((f & 31) * b + (g & 31) * a) >> 8));
+            }
         }
-        dirty(ctx, 0, 0, W - 1, H - 1);
         break;
     }
     case DM_SLIDE: {
-        int off = (int)(t1 * W);
-        for (int y = 0; y < H; y++) {
-            memcpy(out + (size_t)y * W, from + (size_t)y * W + off, (size_t)(W - off) * 2);
-            memcpy(out + (size_t)y * W + W - off, to + (size_t)y * W, (size_t)off * 2);
+        int off = (int)(t * W), split = W - off;  // x < split: the old screen moved left
+        for (int y = y0; y <= y1; y++) {
+            uint16_t *o = row_of(dst, stride, x0, y0, x0, y);
+            if (x0 < split) {
+                int e = x1 < split - 1 ? x1 : split - 1;
+                memcpy(o, from + (size_t)y * W + x0 + off, (size_t)(e - x0 + 1) * 2);
+                o += e - x0 + 1;
+            }
+            if (x1 >= split) {
+                int s = x0 > split ? x0 : split;
+                memcpy(o, to + (size_t)y * W + (s - split), (size_t)(x1 - s + 1) * 2);
+            }
         }
-        dirty(ctx, 0, 0, W - 1, H - 1);
         break;
     }
     case DM_BLINDS: {
+        int n = slat_rows(t);
+        for (int y = y0; y <= y1; y++) copy_run(row_of(dst, stride, x0, y0, x0, y), y % SLAT < n ? to : from, y, x0, x1);
+        break;
+    }
+    case DM_DISSOLVE: {
+        double hi = (double)t * 4294967295.0;
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1;) {
+                int e = (x / CELL + 1) * CELL - 1;
+                e = e < x1 ? e : x1;
+                bool new = hash((uint32_t)(y / CELL * COLS + x / CELL)) < hi;
+                copy_run(row_of(dst, stride, x0, y0, x, y), new ? to : from, y, x, e);
+                x = e + 1;
+            }
+        break;
+    }
+    case DM_FLIP_DISC:
+        for (int cy = y0 / CELL; cy <= y1 / CELL; cy++)
+            for (int cx = x0 / CELL; cx <= x1 / CELL; cx++) disc_area(from, to, dst, stride, cx, cy, disc_lt(cx, cy, t), r);
+        break;
+    case DM_FLIP_CLOCK:
+        for (int c = x0 / CARD; c <= x1 / CARD; c++) card_area(from, to, dst, stride, c, card_lt(c, t), r);
+        break;
+    }
+}
+
+void dm_transition_dirty(uint8_t kind, float t0, float t1, dm_dirty_fn dirty, void *ctx) {
+    if (t1 <= t0 || t1 <= 0) return;
+    if (t1 >= 1 || kind == DM_CUT || kind >= DM_TRANSITIONS || kind == DM_FADE || kind == DM_SLIDE) {
+        dirty(ctx, 0, 0, W - 1, H - 1);
+        return;
+    }
+    switch (kind) {
+    case DM_BLINDS: {
         int a = slat_rows(t0), b = slat_rows(t1);
         if (a == b) break;
-        for (int s = 0; s < H / SLAT; s++) {
-            copy_rect(out, to, 0, s * SLAT + a, W, b - a);
-            dirty(ctx, 0, s * SLAT + a, W - 1, s * SLAT + b - 1);
-        }
+        for (int s = 0; s < H / SLAT; s++) dirty(ctx, 0, s * SLAT + a, W - 1, s * SLAT + b - 1);
         break;
     }
     case DM_DISSOLVE: {
@@ -315,27 +374,41 @@ void dm_transition(uint8_t kind, const uint16_t *from, const uint16_t *to, uint1
             double v = hash((uint32_t)c);
             if (v < lo || v >= hi) continue;
             int x = c % COLS * CELL, y = c / COLS * CELL;
-            copy_rect(out, to, x, y, CELL, CELL);
             dirty(ctx, x, y, x + CELL - 1, y + CELL - 1);
         }
         break;
     }
     case DM_FLIP_DISC:
         for (int cy = 0; cy < ROWS; cy++)
-            for (int cx = 0; cx < COLS; cx++) {
-                float a = disc_lt(cx, cy, t0), b = disc_lt(cx, cy, t1);
-                if (a == b) continue;
-                draw_disc(from, to, out, cx, cy, b);
-                dirty(ctx, cx * CELL, cy * CELL, cx * CELL + CELL - 1, cy * CELL + CELL - 1);
-            }
+            for (int cx = 0; cx < COLS; cx++)
+                if (disc_lt(cx, cy, t0) != disc_lt(cx, cy, t1))
+                    dirty(ctx, cx * CELL, cy * CELL, cx * CELL + CELL - 1, cy * CELL + CELL - 1);
         break;
     case DM_FLIP_CLOCK:
-        for (int c = 0; c < CARDS; c++) {
+        for (int c = 0; c < CARDS; c++)
             // The first picture also draws the lines between the cards.
-            if (t0 > 0 && card_lt(c, t0) == card_lt(c, t1)) continue;
-            draw_card(from, to, out, c, card_lt(c, t1));
-            dirty(ctx, c * CARD, 0, c * CARD + CARD - 1, H - 1);
-        }
+            if (t0 <= 0 || card_lt(c, t0) != card_lt(c, t1)) dirty(ctx, c * CARD, 0, c * CARD + CARD - 1, H - 1);
         break;
     }
+}
+
+typedef struct {
+    uint8_t kind;
+    const uint16_t *from, *to;
+    uint16_t *out;
+    float t;
+    dm_dirty_fn dirty;
+    void *ctx;
+} full_step;
+
+static void render_dirty(void *ctx, int x0, int y0, int x1, int y1) {
+    full_step *s = ctx;
+    dm_transition_area(s->kind, s->from, s->to, s->t, s->out + (size_t)y0 * W + x0, W, x0, y0, x1, y1);
+    s->dirty(s->ctx, x0, y0, x1, y1);
+}
+
+void dm_transition(uint8_t kind, const uint16_t *from, const uint16_t *to, uint16_t *out, float t0, float t1,
+                   dm_dirty_fn dirty, void *ctx) {
+    full_step s = {kind, from, to, out, t1, dirty, ctx};
+    dm_transition_dirty(kind, t0, t1, render_dirty, &s);
 }

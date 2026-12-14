@@ -39,10 +39,13 @@
 // --- Touch menu and screen -------------------------------------------------------------------------------------
 
 #define DM_LONG_PRESS_MS 1000   // hold time that opens the menu
-// 1: a short tap on the screen shows the next quick status, without the phone. 0: a tap does nothing. A person at
-// the door can also tap.
+// The defaults of the settings of the touch menu (Settings, Display and Security). 1: a short tap on the screen shows
+// the next quick status, without the phone. 0: a tap does nothing. A person at the door can also tap.
 #define DM_TAP_NEXT_STATUS 1
-#define DM_MENU_IDLE_S 30       // the menu closes after this time without a touch
+#define DM_DEFAULT_MENU_CLOSE 0  // "Menu closes after": 0: 30 s, 1: 1 min, 2: 2 min, 3: 5 min
+// "Ask for the PIN again after": 0 each time, 1: 1 min, 2: 5 min, 3: 15 min, 4: 1 h. In this time after the PIN,
+// Settings opens without the PIN. A person at the door can open it in this time.
+#define DM_DEFAULT_PIN_GRACE 0
 #define DM_DEFAULT_BRIGHTNESS 200
 #define DM_DEFAULT_SLEEP 0      // "Screen off after": 0 never, 1: 1 min, 2: 5 min, 3: 15 min, 4: 1 h
 

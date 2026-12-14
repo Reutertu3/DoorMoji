@@ -43,8 +43,9 @@ from the vendor of the board.
   Fade, Slide, Flip clock, Flip disc, Dissolve or Blinds. The display plays the sequence in order or in a random
   order. It keeps the sequence in flash and plays it again after power-on. New content from the phone, the web
   page or a quick status stops the sequence.
-- Effects: snow, fireworks, sparkle and fairy lights above a text or an image (EFFECT in PROTOCOL.md). The display
-  draws them live, so the picture below keeps its full size. A sequence screen can have effects too.
+- Effects: snow, fireworks, sparkle and fairy lights above a text or an image (EFFECT in PROTOCOL.md). One screen
+  can have two effects at the same time, for example snow and fairy lights. The display draws them live, so the
+  picture below keeps its full size. A sequence screen can have effects too.
 - When the display has no content from the phone yet (first start), it plays a built-in sequence "Welcome": a
   smile that winks, "Hello!", a heart, "Welcome". The first content from the phone, the web page or a quick
   status replaces it.
@@ -59,7 +60,7 @@ from the vendor of the board.
 
 While a quick status or the built-in sequence shows, tap the screen to show the next quick status. You do not
 need the phone. Content from the phone or the web page stays: a tap does not change it. A tap that switches the
-screen on does not change the status. To disable the tap, set `DM_TAP_NEXT_STATUS` to 0 in `main/config.h`.
+screen on does not change the status. To disable the tap, open **Settings**, **Display**, **A tap on the screen**.
 
 Hold a finger on the screen for 1 second. The menu opens:
 
@@ -72,19 +73,25 @@ Hold a finger on the screen for 1 second. The menu opens:
 | **Status** | The sequence that plays (name and step), the phone connection, the number of paired phones, the pairing window, the address of the web page, the free memory, the time since power-on, the firmware version. |
 | **Settings** | Type the PIN to open the Settings page. |
 
-The menu closes after 30 seconds without a touch. When it closes, the Settings page locks again.
+The menu closes after 30 seconds without a touch (**Settings**, **Display** can make this longer).
 
 ### Settings page and PIN
 
 The Settings page is behind a PIN of 4 to 8 digits. The default PIN is `1234` (`DM_DEFAULT_PIN` in
-`main/config.h`). The Settings page shows a warning until you change it.
+`main/config.h`). The **Security** tab shows a warning until you change it. **Back** at the top goes to the main
+page of the menu.
 
-| Item | Function |
+| Tab | Items |
 | --- | --- |
-| **Allow a new phone (120 s)** | Opens the pairing window again. |
-| **Forget all phones** | Removes all paired phones. Push two times. |
-| **Change PIN** | Type the new PIN two times. |
-| **Wi-Fi** | Search for networks, connect, or forget the network. |
+| **Display** | **A tap on the screen**: shows the next quick status, or does nothing. **The menu closes after**: 30 s, 1, 2 or 5 minutes without a touch. |
+| **Wi-Fi** | **Search networks**, connect, **Forget this network**. See "Wi-Fi and web page". |
+| **Bluetooth** | **Allow a new phone (120 s)**: opens the pairing window again. **Forget all phones**: push two times. The status of the phone link. |
+| **Security** | **Change PIN**: type the new PIN two times. **Ask for the PIN again after**: each time (default), 1, 5 or 15 minutes, or 1 hour. |
+| **Info** | The status: sequence, phone, pairing, Wi-Fi, free memory, time since power-on, firmware version. |
+
+- **Ask for the PIN again after**: in this time after the last use of Settings, **Settings** opens without the
+  PIN. A person at the door can also open it in this time. The time starts again each time you leave Settings.
+- The display keeps these settings in NVS. `main/config.h` has their defaults.
 
 - You can also change the PIN in DoorMoji Studio (**Settings**, **PIN**) and on the web page. The old PIN is not
   necessary there: the phone is paired, and the web page needs a login with the PIN.
@@ -94,8 +101,9 @@ The Settings page is behind a PIN of 4 to 8 digits. The default PIN is `1234` (`
 
 ### Wi-Fi and web page
 
-1. Open **Settings**, then **Wi-Fi**. Push **Search networks**.
-2. Select your network. Type the password and push the check key.
+1. Open **Settings**, then the **Wi-Fi** tab. The display searches the networks.
+2. Select your network. Type the password and push the check key. A network with a check mark is saved: it
+   connects without the password.
 3. When the display has a connection, it shows the address of the web page: `http://<IP address>` and
    `http://doormoji.local`. The **Status** of the menu also shows it.
 4. Open the address in a browser. Log in with the PIN.
@@ -103,8 +111,19 @@ The Settings page is behind a PIN of 4 to 8 digits. The default PIN is `1234` (`
 The web page can show a quick status, text and images (the browser converts the image), set the brightness and
 the screen-off time, change the PIN, open the pairing window and forget all phones.
 
-- The display keeps the network. It connects again after a power cycle. Without a network, Wi-Fi stays off.
-- **Forget Wi-Fi** removes the network and switches Wi-Fi off.
+**Open DoorMoji Studio** on the web page opens the app in the browser (`http://<IP address>/studio/`): effects,
+sequences, emotes, layers and GIFs, as on the phone. It uses the login of the web page. The browser keeps the
+settings, the history and the sequence presets of the app. The first load takes some seconds; after that
+the browser keeps the files until the firmware gets a new version of them.
+
+- The display saves each network that connects, with its password: the last 5 networks. After a power cycle it
+  tries them in order, the last connection first, and goes to the next one when a network does not answer.
+  Without a saved network, Wi-Fi stays off.
+- A new network with a wrong password does not replace a saved network. After 3 failed tries, the display tries
+  the saved networks again. If the password of a saved network changed, select the network again: when its
+  password failed, the display asks for the new password.
+- **Forget this network** removes the network in use from the saved networks. The display then tries the next
+  saved network, or switches Wi-Fi off.
 - The web page uses HTTP, not HTTPS. Use it only in a network that you trust. The web API is in
   [PROTOCOL.md](PROTOCOL.md).
 - Wi-Fi uses more power than Bluetooth. If you do not use the web page, forget the network.
@@ -136,6 +155,13 @@ How the display draws (`main/board.c`):
 
 While the touch menu is open, the content and the sequence below it stop.
 
+A transition of a sequence uses two frozen pictures: the last picture of the old screen and the first picture of
+the new screen without its effects, as in the preview of the app. The effects and animations stop during the
+transition; the effects of the new screen start when it ends. At the end the overlay goes without a full redraw:
+its last picture is the new screen. The transition draws its pixels from the two
+pictures directly into the strips (`dm_transition_area` in `main/seq.c`): there is no third full-screen picture in
+PSRAM. A fade changes the full screen in each step, so this saves about 1.5 MB of PSRAM traffic for each step.
+
 Measured on the board, with a 120 px text below the effect:
 
 | Effect | Frames per second (two frame buffers, LVGL in PSRAM) | Frames per second (now) |
@@ -144,7 +170,7 @@ Measured on the board, with a 120 px text below the effect:
 | Christmas | 21.0 | 26.3 |
 | Fireworks, sparkle, New Year | 28 | 28.5 |
 | Fairy lights, amount 6 | 27.7 | 28.7 |
-| All four at amount 10 | 12.0 | 13.0 |
+| All four at amount 10 (now not possible: two effects at most) | 12.0 | 13.0 |
 
 The limit is now the work of LVGL for each area and each object: the code runs from PSRAM, and the particles of
 many effects are many small areas. The CPU writes to PSRAM at about 25 MB/s through the data cache, so the copy
@@ -181,11 +207,12 @@ These tests show what is not the limit:
 | `main/pin.c` | PIN check and lock after wrong PINs. No platform code. |
 | `main/web.c` | The web page and its API. No platform code. |
 | `main/web/index.html` | The web page. The build puts it into the firmware. |
-| `main/net.c` | Wi-Fi, mDNS and the HTTP server |
+| `main/net.c` | Wi-Fi, mDNS, the HTTP server and the files of the partition `studio` |
 | `main/font_b612.c` | B612 Bold (SIL OFL 1.1, `main/font_OFL.txt`) |
 | `sim/` | The simulator and the tests for the computer |
 | `PROTOCOL.md` | The protocol between the app and the display |
 | `partitions.csv` | Flash layout |
+| `tools/studio_image.py` | Packs the browser version of DoorMoji Studio into the image of the partition `studio` |
 
 ## Build and flash
 
@@ -209,6 +236,16 @@ Manager), so that the ESP-IDF extension of VS Code finds it.
    ```sh
    idf.py -p /dev/ttyACM0 flash monitor
    ```
+
+4. Optional: DoorMoji Studio for the browser. Build it in DoorMoji Studio into `studio-web/` of this project, then
+   flash again. `idf.py flash` writes it to the partition `studio` (2.9 MB) when `studio-web/index.html` exists:
+
+   ```sh
+   /path/to/DoorMoji_Studio/web.sh "$PWD/studio-web"
+   idf.py -p /dev/ttyACM0 flash
+   ```
+
+   The environment variable `DOORMOJI_STUDIO_WEB` selects another folder. Without it, `/studio/` answers 404.
 
 The first build downloads LVGL 9.2.2 and esp_lvgl_port. `sdkconfig.defaults` holds all settings. If you change it,
 delete `sdkconfig` and build again.
@@ -255,6 +292,7 @@ Options of the simulator:
 | `--web-port N` | The port of the web page. The default is 8780. |
 | `--store FILE` | The file for the last content. The default is `doormoji-sim.bin`. |
 | `--sequence FILE` | The file for the sequence (the `sequence` partition). The default is `doormoji-sim.seq`. |
+| `--studio FILE` | The image of the partition `studio` (`build/studio.bin`): the web server then serves DoorMoji Studio at `/studio/`. |
 | `--settings FILE` | The file for the settings (brightness, screen-off time, PIN). The default is `doormoji-sim.settings`. |
 | `--shot FILE.ppm` | Writes the screen to a PPM file after each new content. |
 | `--menu` | Opens the touch menu at start. |

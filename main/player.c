@@ -18,16 +18,18 @@ static uint16_t cur;
 static uint32_t seed;
 static lv_timer_t *hold, *step_timer;
 static uint32_t hold_ms, hold_at, hold_left;  // the hold timer: its period, its start, the rest while paused
-static lv_obj_t *overlay;                  // the transition picture, above the content
-static lv_draw_buf_t *from, *to, *picture;  // RGB565, full screen
+// The transition, above the content. It draws the two frozen pictures straight into the draw buffer of LVGL (a strip
+// in internal RAM on the display): no third full-screen picture to write and read again in PSRAM.
+static lv_obj_t *overlay;
+static lv_draw_buf_t *from, *to;  // RGB565, full screen
 static uint32_t started;
 static uint16_t duration;
 static uint8_t kind;
 static float shown_t;
 
 static void free_buffers(void) {
-    lv_draw_buf_t **b[] = {&from, &to, &picture};
-    for (int i = 0; i < 3; i++)
+    lv_draw_buf_t **b[] = {&from, &to};
+    for (int i = 0; i < 2; i++)
         if (*b[i]) lv_draw_buf_destroy(*b[i]), *b[i] = NULL;
 }
 
@@ -54,14 +56,40 @@ static void start_hold(void) { run_hold(seq.steps[cur].hold_ms); }
 
 static void on_frame(lv_timer_t *t) {
     (void)t;
+    // The last picture (the new screen) is on the panel, and the content below is the same picture: the overlay goes
+    // without a full redraw of the screen.
+    if (shown_t >= 1) {
+        lv_display_enable_invalidation(NULL, false);
+        end_transition();
+        lv_display_enable_invalidation(NULL, true);
+        start_hold();
+        return;
+    }
     float v = (float)lv_tick_elaps(started) / duration;
     if (kind == DM_FADE && v < 1) v = (float)(int)(v * FADE_STEPS) / FADE_STEPS;
     if (v > shown_t) {
-        dm_transition(kind, (const uint16_t *)from->data, (const uint16_t *)to->data, (uint16_t *)picture->data,
-                      shown_t, v, invalidate, overlay);
+        float t0 = shown_t;
         shown_t = v;
+        dm_transition_dirty(kind, t0, v, invalidate, overlay);
     }
-    if (v >= 1) end_transition(), start_hold();
+}
+
+static void on_overlay(lv_event_t *e) {
+    if (lv_event_get_code(e) == LV_EVENT_COVER_CHECK) {
+        lv_event_set_cover_res(e, LV_COVER_RES_COVER);  // LVGL does not draw the paused content below
+        return;
+    }
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *c = &layer->_clip_area, *b = &layer->buf_area;
+    lv_area_t a = {LV_MAX(c->x1, b->x1), LV_MAX(c->y1, b->y1), LV_MIN(c->x2, b->x2), LV_MIN(c->y2, b->y2)};
+    if (!from || !to || layer->color_format != LV_COLOR_FORMAT_RGB565 || a.x1 > a.x2 || a.y1 > a.y2) return;
+    // The tasks of the objects below must be done before the direct write (LV_OS_NONE: they run at once).
+    for (int i = 0; layer->draw_task_head && i < 64; i++) lv_draw_dispatch();
+    uint32_t stride = layer->draw_buf->header.stride / 2;
+    uint16_t *dst = (uint16_t *)layer->draw_buf->data + (size_t)(a.y1 - layer->buf_area.y1) * stride +
+                    (a.x1 - layer->buf_area.x1);
+    dm_transition_area(kind, (const uint16_t *)from->data, (const uint16_t *)to->data, shown_t, dst, (int)stride,
+                       a.x1, a.y1, a.x2, a.y2);
 }
 
 static lv_draw_buf_t *snapshot(void) {
@@ -85,21 +113,24 @@ static void show(uint16_t i) {
     if (r == DM_OK && animate && from) {
         content_pause(true);
         to = snapshot();
-        picture = lv_draw_buf_dup(from);
     }
-    if (!to || !picture) {  // a cut, or not enough memory for the pictures
+    if (!to) {  // a cut, or not enough memory for the pictures
         end_transition();
         start_hold();
         return;
     }
     if (!overlay) {
-        overlay = lv_canvas_create(content_root());
+        overlay = lv_obj_create(content_root());
+        lv_obj_remove_style_all(overlay);
+        lv_obj_set_size(overlay, DM_WIDTH, DM_HEIGHT);
         lv_obj_remove_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(overlay, on_overlay, LV_EVENT_DRAW_MAIN, NULL);
+        lv_obj_add_event_cb(overlay, on_overlay, LV_EVENT_COVER_CHECK, NULL);
     }
-    lv_canvas_set_draw_buf(overlay, picture);
+    kind = s->transition, duration = s->transition_ms, shown_t = 0, started = lv_tick_get();
     lv_obj_move_foreground(overlay);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_HIDDEN);
-    kind = s->transition, duration = s->transition_ms, shown_t = 0, started = lv_tick_get();
+    lv_obj_invalidate(overlay);
     step_timer = lv_timer_create(on_frame, FRAME_MS, NULL);
 }
 

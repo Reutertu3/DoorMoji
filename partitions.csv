@@ -6,3 +6,5 @@ factory,   app,  factory, 0x10000, 4M
 content,   data, 0x40,    ,        0x101000
 # The sequence (seq.c): header sector + sequence data.
 sequence,  data, 0x41,    ,        0x800000
+# DoorMoji Studio for the browser (net.c, tools/studio_image.py): the rest of the 16 MB flash.
+studio,    data, 0x42,    ,        0x2E0000

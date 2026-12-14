@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 enum { DM_FX_SNOW = 1, DM_FX_FIREWORKS, DM_FX_SPARKLE, DM_FX_LIGHTS, DM_FX_COUNT };
-#define DM_FX_MAX 4          // effects in one EFFECT payload
+#define DM_FX_MAX 2          // effects in one EFFECT payload: more than two draw too slowly
 #define DM_FX_AMOUNT_MAX 10
 #define DM_FX_TICK_MS 33     // one step of the simulation
 #define DM_FX_PARTICLES 160  // for each effect

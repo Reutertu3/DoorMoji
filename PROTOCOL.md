@@ -116,12 +116,12 @@ authenticated link can send this frame. Another length or another character give
 
 ### EFFECT (0x08)
 
-A TEXT or IMAGE with 1 to 4 animated effects above it. The display draws the effects: the picture below keeps its
+A TEXT or IMAGE with 1 or 2 animated effects above it. The display draws the effects: the picture below keeps its
 full size.
 
 | Offset | Size | Content |
 | --- | --- | --- |
-| 0 | 1 | Effect count *n*, 1 to 4 |
+| 0 | 1 | Effect count *n*, 1 or 2 |
 | 1 | 2*n* | Each effect: id (1 byte), amount 1 to 10 (1 byte) |
 | 1 + 2*n* | 1 | Content type: 0x01 TEXT or 0x02 IMAGE |
 | 2 + 2*n* | rest | The TEXT or IMAGE payload |
@@ -134,6 +134,8 @@ full size.
 | 4 | Fairy lights (along the top edge) |
 
 - The full EFFECT payload has a maximum of 1 048 576 bytes.
+- More than 2 effects give FORMAT: the display cannot draw more at a good frame rate. The two effects can have
+  the same id.
 - The effects are a particle simulation with 30 steps a second. `main/effect.c` of the firmware and `src/effects.rs`
   of DoorMoji Studio have the same simulation: the preview of the app shows what the display shows.
 - An old firmware answers FORMAT. The app then tells the user to update the firmware.
@@ -205,16 +207,19 @@ before, and it stops at the first error.
 ## Web API
 
 When the display has a Wi-Fi connection, it serves a web page on port 80 (`main/web.c`, `main/web/index.html`).
-The page sends the same payloads as the app.
+The page sends the same payloads as the app. The browser version of DoorMoji Studio (`/studio/`) sends the same
+frames as on Bluetooth.
 
 | Request | Body | Answer |
 | --- | --- | --- |
 | `GET /` | | The page |
 | `GET /b612.ttf` | | The font of the page |
+| `GET /studio/`, `GET /studio/NAME` | | DoorMoji Studio for the browser, from the flash partition `studio` (gzip, ETag). 404 when the partition is empty. |
 | `POST /api/login` | The PIN | 200 and the session cookie `dm`; 403: wrong PIN; 429: locked, try later |
 | `POST /api/logout` | | 200 |
 | `GET /api/status` | | JSON: `status` (text), `brightness`, `sleep`, `default_pin`, `statuses` (text, colour), `size`, `bg` |
 | `POST /api/send?type=N` | A TEXT (1), IMAGE (2), BRIGHTNESS (3) or PIN (4) payload, without frame | JSON `status`: a status code of RESULT |
+| `POST /api/frame` | One frame as on Bluetooth: header, payload, CRC | 200 and the RESULT frame (12 bytes). A body that is not exactly one frame gets FORMAT. |
 | `POST /api/sleep` | `0` to `4`: Screen off after (never, 1 min, 5 min, 15 min, 1 h) | 200 |
 | `POST /api/allow` | | 200. A new phone can pair for `DM_PAIRING_WINDOW_S`. |
 | `POST /api/forget` | | 200. The display forgets all paired phones. |

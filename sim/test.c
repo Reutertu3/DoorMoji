@@ -240,10 +240,10 @@ static void demo_tests(void) {
 static uint32_t effect_checksum(void) {
     static dm_fx fx;
     static dm_fx_item items[DM_FX_ITEMS];
-    dm_effect e = {4, {DM_FX_SNOW, DM_FX_FIREWORKS, DM_FX_SPARKLE, DM_FX_LIGHTS}, {5, 10, 5, 5}};
-    dm_fx_init(&fx, &e);
+    const dm_effect runs[] = {{2, {DM_FX_SNOW, DM_FX_FIREWORKS}, {5, 10}}, {2, {DM_FX_SPARKLE, DM_FX_LIGHTS}, {5, 5}}};
     uint32_t sum = 0;
-    for (int t = 0; t < 300; t++) {
+    for (int t = 0; t < 600; t++) {
+        if (t % 300 == 0) dm_fx_init(&fx, &runs[t / 300]);
         dm_fx_step(&fx);
         size_t n = dm_fx_items(&fx, items, DM_FX_ITEMS);
         for (size_t i = 0; i < n; i++) {
@@ -263,7 +263,7 @@ static void effect_tests(void) {
     assert(dm_effect_parse(good, 6, &e) == DM_OK && e.len == 0);
     assert(dm_effect_parse(good, 5, &e) == DM_ERR_FORMAT && dm_effect_parse(good, 0, &e) == DM_ERR_FORMAT);
     // Count, id, amount, content type.
-    const uint8_t bad[][6] = {{0, DM_TEXT}, {5, 1, 1, 1, 1, 1}, {1, 0, 1, DM_TEXT}, {1, DM_FX_COUNT, 1, DM_TEXT},
+    const uint8_t bad[][6] = {{0, DM_TEXT}, {3, 1, 1, 1, 1, 1}, {1, 0, 1, DM_TEXT}, {1, DM_FX_COUNT, 1, DM_TEXT},
                               {1, 1, 0, DM_TEXT}, {1, 1, 11, DM_TEXT}, {1, 1, 1, DM_EFFECT}, {1, 1, 1, DM_PIN}};
     for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(dm_effect_parse(bad[i], 6, &e) == DM_ERR_FORMAT);
 
@@ -314,11 +314,11 @@ static void effect_tests(void) {
     e = (dm_effect){1, {DM_FX_LIGHTS}, {1}};
     dm_fx_init(&fx, &e);
     assert(dm_fx_items(&fx, items, DM_FX_ITEMS) == DM_WIDTH / 4 + 3 * 10);
-    e = (dm_effect){4, {DM_FX_LIGHTS, DM_FX_LIGHTS, DM_FX_LIGHTS, DM_FX_LIGHTS}, {10, 10, 10, 10}};
+    e = (dm_effect){2, {DM_FX_LIGHTS, DM_FX_LIGHTS}, {10, 10}};
     dm_fx_init(&fx, &e);
-    assert(dm_fx_items(&fx, items, DM_FX_ITEMS) == DM_FX_ITEMS);
+    assert(dm_fx_items(&fx, items, DM_FX_ITEMS) <= DM_FX_ITEMS && dm_fx_items(&fx, items, 100) == 100);
 
-    assert(effect_checksum() == 0x606FBFE0u);
+    assert(effect_checksum() == 0xCE7BEAA8u);
 }
 
 // The transitions: from red to blue. out must change only inside the areas that dm_transition reports.
@@ -361,6 +361,23 @@ static void transition_tests(void) {
         }
         assert(!memcmp(out_px, to_px, sizeof out_px));
     }
+    // dm_transition_area: strips of 12 lines and odd rectangles give the same pixels as the full screen (the player
+    // draws into the strips of LVGL).
+    for (int i = 0; i < PX; i++) from_px[i] = (uint16_t)(i * 2654435761u >> 7), to_px[i] = (uint16_t)(i * 7 + i / 800);
+    static uint16_t strip[37 * 64];
+    for (uint8_t kind = 0; kind < DM_TRANSITIONS; kind++)
+        for (int k = 0; k <= 4; k++) {
+            float t = k / 4.0f - 0.13f;
+            dm_transition_area(kind, from_px, to_px, t, direct_px, DM_WIDTH, 0, 0, DM_WIDTH - 1, DM_HEIGHT - 1);
+            for (int y = 0; y < DM_HEIGHT; y += 12)
+                dm_transition_area(kind, from_px, to_px, t, out_px + y * DM_WIDTH, DM_WIDTH, 0, y, DM_WIDTH - 1, y + 11);
+            assert(!memcmp(direct_px, out_px, sizeof out_px));
+            for (int y = 0; y < DM_HEIGHT - 37; y += 53)
+                for (int x = 0; x < DM_WIDTH - 37; x += 61) {
+                    dm_transition_area(kind, from_px, to_px, t, strip, 37, x, y, x + 36, y + 36);
+                    for (int r = 0; r < 37; r++) assert(!memcmp(strip + r * 37, direct_px + (y + r) * DM_WIDTH + x, 37 * 2));
+                }
+        }
 }
 
 int main(void) {
@@ -431,6 +448,10 @@ int main(void) {
     // PIN: format, compare, and the lock after the free tries.
     assert(dm_pin_valid("1234") && dm_pin_valid("12345678"));
     assert(!dm_pin_valid("123") && !dm_pin_valid("123456789") && !dm_pin_valid("12a4") && !dm_pin_valid(""));
+    // The grace time of the touch menu: also over the wrap of the ms tick.
+    assert(dm_pin_in_grace(true, 1000, 60000, 60999) && !dm_pin_in_grace(true, 1000, 60000, 61000));
+    assert(!dm_pin_in_grace(false, 1000, 60000, 2000) && !dm_pin_in_grace(true, 1000, 0, 1000));
+    assert(dm_pin_in_grace(true, UINT32_MAX - 10, 60000, 100) && !dm_pin_in_grace(true, UINT32_MAX - 10, 60000, 60000));
     dm_pin_guard g = {0};
     uint32_t now = UINT32_MAX - 5000;  // the tick wraps during the test
     assert(dm_pin_check(&g, "1234", "1234", now) == DM_PIN_OK);
@@ -477,6 +498,58 @@ int main(void) {
     assert(req("POST", "/api/send?type=4", cookie, "2580") == 200 && applied_type == DM_PIN);
     assert(req("POST", "/api/send?type=128", cookie, "x") == 400 && req("POST", "/api/send?type=1x", cookie, "x") == 400);
     assert(req("POST", "/api/sleep", cookie, "3") == 200 && slept == 3 && req("POST", "/api/sleep", cookie, "5") == 400);
+    // /api/frame: one frame as on Bluetooth; the answer is the RESULT frame.
+    {
+        uint8_t f[32], res[12];
+        size_t n = frame(f, DM_EFFECT, (const uint8_t *)"abc", 3);
+        web_handle("POST", "/api/frame", cookie, true, f, n, web_now, &wr);
+        assert(wr.code == 200 && wr.len == 12 && applied_type == DM_EFFECT);
+        assert(!memcmp(wr.body, res, dm_result_frame(res, DM_OK)));
+        applied_type = -1;
+        f[8] ^= 1;  // payload changed: the CRC is wrong
+        web_handle("POST", "/api/frame", cookie, true, f, n, web_now, &wr);
+        assert(!memcmp(wr.body, res, dm_result_frame(res, DM_ERR_CRC)) && applied_type == -1);
+        f[8] ^= 1;
+        web_handle("POST", "/api/frame", cookie, true, f, n - 1, web_now, &wr);  // one byte missing
+        assert(!memcmp(wr.body, res, dm_result_frame(res, DM_ERR_FORMAT)) && applied_type == -1);
+        uint8_t two[64];
+        memcpy(two, f, n), memcpy(two + n, f, n);  // two frames in one request
+        web_handle("POST", "/api/frame", cookie, true, two, 2 * n, web_now, &wr);
+        assert(!memcmp(wr.body, res, dm_result_frame(res, DM_ERR_FORMAT)) && applied_type == -1);
+        f[3] = 0xFF, f[4] = 0xFF, f[5] = 0xFF, f[6] = 0x7F;  // length over the limit
+        web_handle("POST", "/api/frame", cookie, true, f, n, web_now, &wr);
+        assert(!memcmp(wr.body, res, dm_result_frame(res, DM_ERR_SIZE)) && applied_type == -1);
+        n = frame(f, DM_RESULT, (const uint8_t *)"", 0);
+        web_handle("POST", "/api/frame", cookie, true, f, n, web_now, &wr);
+        assert(!memcmp(wr.body, res, dm_result_frame(res, DM_ERR_FORMAT)) && applied_type == -1);
+        web_handle("POST", "/api/frame", NULL, true, f, n, web_now, &wr);
+        assert(wr.code == 401);
+        web_handle("POST", "/api/frame", cookie, false, f, n, web_now, &wr);
+        assert(wr.code == 403);
+    }
+    // The files of DoorMoji Studio in the partition "studio" (tools/studio_image.py): flash data is not trusted.
+    {
+        static uint8_t img[WEB_ASSET_HEAD + 16];
+        web_asset a;
+        memcpy(img, "DMW1\2\0\0\0\x78\x56\x34\x12", 12);
+        strcpy((char *)img + 12, "index.html");
+        img[12 + 32] = WEB_ASSET_HEAD & 0xFF, img[12 + 33] = WEB_ASSET_HEAD >> 8, img[12 + 36] = 10;
+        strcpy((char *)img + 52, "app.wasm");
+        img[52 + 32] = (WEB_ASSET_HEAD + 10) & 0xFF, img[52 + 33] = (WEB_ASSET_HEAD + 10) >> 8, img[52 + 36] = 6;
+        uint32_t size = sizeof img;
+        assert(web_asset_find(img, size, size, "", &a) && a.off == WEB_ASSET_HEAD && a.len == 10);
+        assert(a.etag == 0x12345678 && !strncmp(a.type, "text/html", 9));
+        assert(web_asset_find(img, size, size, "app.wasm?v=2", &a) && a.len == 6 && !strcmp(a.type, "application/wasm"));
+        assert(!web_asset_find(img, size, size, "app.was", &a) && !web_asset_find(img, size, size, "x", &a));
+        assert(!web_asset_find(img, size, size - 1, "app.wasm", &a));  // past the end of the partition
+        assert(!web_asset_find(img, 50, size, "app.wasm", &a));        // the table is longer than the head
+        memset(img + 52, 'a', 32);                                       // a name without NUL
+        assert(!web_asset_find(img, size, size, "app.wasm", &a) && web_asset_find(img, size, size, "index.html", &a));
+        img[4] = WEB_ASSET_MAX + 1;
+        assert(!web_asset_find(img, size, size, "index.html", &a));
+        img[4] = 1, img[0] = 'X';
+        assert(!web_asset_find(img, size, size, "index.html", &a));
+    }
     web_now += DM_WEB_SESSION_S * 1000u + 1;  // the session ends without requests
     assert(req("GET", "/api/status", cookie, NULL) == 401);
     assert(req("POST", "/api/login", NULL, "1234") == 200 && req("POST", "/api/logout", cookie, "") == 200);

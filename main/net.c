@@ -6,16 +6,21 @@
 
 #include "config.h"
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_partition.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "mdns.h"
+#include "nvs.h"
 
 #define MAX_NETWORKS 10
+#define SAVED 5        // networks with a connection: the display keeps their passwords
+#define NEW_TRIES 3    // tries of a new network before the saved networks again
 
 static const char *TAG = "net";
 static SemaphoreHandle_t lock;  // the strings below: the event task writes, the menu reads
@@ -24,6 +29,16 @@ static bool started, auth_failed, scan_done = true;
 static char ssid[33], ip[16], networks[MAX_NETWORKS * 34];
 static esp_timer_handle_t retry;
 static httpd_handle_t server;
+
+// The saved networks, the newest connection first (NVS "wifi"/"saved"). The driver keeps no network in flash: at
+// each start the display tries the saved networks in this order.
+typedef struct {
+    char ssid[33], pass[65];
+} saved_net;
+static saved_net saved[SAVED];
+static int attempt;    // the index in saved of the network that the driver tries; -1: a new network
+static int new_fails;  // failed tries of the new network
+static char pass[65];  // the password that the driver tries
 
 // --- Web server ------------------------------------------------------------------------------------------------
 
@@ -66,6 +81,42 @@ static esp_err_t handle(httpd_req_t *req) {
     return e;
 }
 
+// DoorMoji Studio (web) from the partition "studio": public files, gzip. The API behind it needs the login.
+static esp_err_t handle_studio(httpd_req_t *req) {
+    if (req->uri[7] != '/') {
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", "/studio/");
+        return httpd_resp_send(req, NULL, 0);
+    }
+    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x42, "studio");
+    uint8_t *buf = heap_caps_malloc(4096 > WEB_ASSET_HEAD ? 4096 : WEB_ASSET_HEAD, MALLOC_CAP_SPIRAM);
+    web_asset a;
+    if (!buf || !part || esp_partition_read(part, 0, buf, WEB_ASSET_HEAD) ||
+        !web_asset_find(buf, WEB_ASSET_HEAD, part->size, req->uri + 8, &a)) {
+        free(buf);
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found. Flash DoorMoji Studio (README).");
+    }
+    char etag[12], have[16];
+    snprintf(etag, sizeof etag, "\"%08lx\"", (unsigned long)a.etag);
+    httpd_resp_set_hdr(req, "ETag", etag);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", have, sizeof have) == ESP_OK && !strcmp(have, etag)) {
+        free(buf);
+        httpd_resp_set_status(req, "304 Not Modified");
+        return httpd_resp_send(req, NULL, 0);
+    }
+    httpd_resp_set_type(req, a.type);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    esp_err_t e = ESP_OK;
+    for (uint32_t at = 0; at < a.len && e == ESP_OK; at += 4096) {
+        uint32_t n = a.len - at < 4096 ? a.len - at : 4096;
+        e = esp_partition_read(part, a.off + at, buf, n);
+        if (e == ESP_OK) e = httpd_resp_send_chunk(req, (const char *)buf, (ssize_t)n);
+    }
+    free(buf);
+    return e == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : e;
+}
+
 static void start_server(void) {
     if (server) return;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
@@ -77,6 +128,8 @@ static void start_server(void) {
         ESP_LOGE(TAG, "web server did not start");
         return;
     }
+    httpd_uri_t studio = {.uri = "/studio*", .method = HTTP_GET, .handler = handle_studio};
+    httpd_register_uri_handler(server, &studio);
     httpd_uri_t get = {.uri = "/*", .method = HTTP_GET, .handler = handle};
     httpd_uri_t post = {.uri = "/*", .method = HTTP_POST, .handler = handle};
     httpd_register_uri_handler(server, &get);
@@ -97,20 +150,85 @@ static void set_state(int s) {
     xSemaphoreGive(lock);
 }
 
+static int saved_count(void) {
+    int n = 0;
+    while (n < SAVED && saved[n].ssid[0]) n++;
+    return n;
+}
+
+static int saved_find(const char *name) {
+    for (int i = 0; i < saved_count(); i++)
+        if (!strcmp(saved[i].ssid, name)) return i;
+    return -1;
+}
+
+static void saved_store(void) {
+    nvs_handle_t h;
+    if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_blob(h, "saved", saved, sizeof saved);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+// Flash data is not trusted: each string ends in the array, no empty entry before a full one.
+static void saved_load(void) {
+    nvs_handle_t h;
+    size_t len = sizeof saved;
+    memset(saved, 0, sizeof saved);
+    if (nvs_open("wifi", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_blob(h, "saved", saved, &len) != ESP_OK || len != sizeof saved) memset(saved, 0, sizeof saved);
+    nvs_close(h);
+    int n = 0;
+    for (int i = 0; i < SAVED; i++) {
+        saved[i].ssid[32] = 0, saved[i].pass[64] = 0;
+        if (saved[i].ssid[0]) saved[n++] = saved[i];
+    }
+    memset(saved + n, 0, sizeof saved[0] * (size_t)(SAVED - n));
+}
+
+// The network with a connection goes first.
+static void saved_put(const char *name, const char *password) {
+    int i = saved_find(name);
+    int last = i >= 0 ? i : saved_count() < SAVED ? saved_count() : SAVED - 1;
+    memmove(saved + 1, saved, sizeof saved[0] * (size_t)last);
+    snprintf(saved[0].ssid, sizeof saved[0].ssid, "%s", name);
+    snprintf(saved[0].pass, sizeof saved[0].pass, "%s", password);
+    saved_store();
+}
+
+// Call with the lock.
+static void try_network(const char *name, const char *password) {
+    wifi_config_t c = {0};
+    snprintf((char *)c.sta.ssid, sizeof c.sta.ssid, "%s", name);
+    snprintf((char *)c.sta.password, sizeof c.sta.password, "%s", password);
+    c.sta.threshold.authmode = password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    c.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    snprintf(ssid, sizeof ssid, "%s", name);
+    snprintf(pass, sizeof pass, "%s", password);
+    state = CONNECTING;
+    ESP_LOGI(TAG, "connecting to %s (saved networks: %d)", name, saved_count());
+    if (esp_wifi_set_config(WIFI_IF_STA, &c) != ESP_OK || esp_wifi_connect() != ESP_OK) state = RETRY;
+}
+
+// The same network again; a new network NEW_TRIES times, then the saved networks one after the other.
 static void on_retry(void *arg) {
-    if (state == RETRY) esp_wifi_connect();
+    xSemaphoreTake(lock, portMAX_DELAY);
+    int n = saved_count();
+    if (state != RETRY) {
+    } else if ((attempt < 0 && ++new_fails < NEW_TRIES) || (attempt >= 0 && n < 2) || n == 0) {
+        esp_wifi_connect();
+    } else {
+        attempt = attempt < 0 ? 0 : (attempt + 1) % n;
+        try_network(saved[attempt].ssid, saved[attempt].pass);
+    }
+    xSemaphoreGive(lock);
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        wifi_config_t c;
-        if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && c.sta.ssid[0]) {
-            xSemaphoreTake(lock, portMAX_DELAY);
-            snprintf(ssid, sizeof ssid, "%s", (const char *)c.sta.ssid);
-            state = CONNECTING;
-            xSemaphoreGive(lock);
-            esp_wifi_connect();
-        }
+        xSemaphoreTake(lock, portMAX_DELAY);
+        if (saved_count() && state == OFF) attempt = 0, try_network(saved[0].ssid, saved[0].pass);
+        xSemaphoreGive(lock);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = data;
         if (state == OFF) return;
@@ -142,7 +260,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         const ip_event_got_ip_t *e = data;
         xSemaphoreTake(lock, portMAX_DELAY);
         snprintf(ip, sizeof ip, IPSTR, IP2STR(&e->ip_info.ip));
-        state = UP, auth_failed = false;
+        state = UP, auth_failed = false, attempt = 0, new_fails = 0;
+        saved_put(ssid, pass);
         xSemaphoreGive(lock);
         ESP_LOGI(TAG, "web page: http://%s", ip);
         start_server();
@@ -167,9 +286,20 @@ void net_start(const web_platform *w) {
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    // Wi-Fi stays off (no power) until a network is set.
+    saved_load();
+    // Once: the network that an older firmware kept in the driver becomes a saved network.
     wifi_config_t c;
-    if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && c.sta.ssid[0]) wifi_on();
+    if (esp_wifi_get_config(WIFI_IF_STA, &c) == ESP_OK && c.sta.ssid[0]) {
+        char name[33], password[65];
+        snprintf(name, sizeof name, "%.32s", (const char *)c.sta.ssid);
+        snprintf(password, sizeof password, "%.64s", (const char *)c.sta.password);
+        if (!saved_count()) saved_put(name, password);
+        wifi_config_t empty = {0};
+        esp_wifi_set_config(WIFI_IF_STA, &empty);
+    }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    // Wi-Fi stays off (no power) until a network is saved or chosen.
+    if (saved_count()) wifi_on();
 }
 
 void net_scan(void) {
@@ -192,29 +322,44 @@ bool net_networks(char *buf, size_t cap) {
     return done;
 }
 
+bool net_saved(const char *name) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool s = saved_find(name) >= 0 && !(auth_failed && !strcmp(name, ssid));
+    xSemaphoreGive(lock);
+    return s;
+}
+
 void net_connect(const char *name, const char *password) {
-    wifi_config_t c = {0};
-    snprintf((char *)c.sta.ssid, sizeof c.sta.ssid, "%s", name);
-    snprintf((char *)c.sta.password, sizeof c.sta.password, "%s", password);
-    c.sta.threshold.authmode = password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    c.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    wifi_on();
     esp_timer_stop(retry);
     xSemaphoreTake(lock, portMAX_DELAY);
-    snprintf(ssid, sizeof ssid, "%s", name);
-    state = CONNECTING, auth_failed = false;
+    state = CONNECTING;  // STA_START does not try a saved network now
     xSemaphoreGive(lock);
+    wifi_on();
     esp_wifi_disconnect();
-    if (esp_wifi_set_config(WIFI_IF_STA, &c) != ESP_OK || esp_wifi_connect() != ESP_OK) set_state(RETRY);
+    xSemaphoreTake(lock, portMAX_DELAY);
+    int i = saved_find(name);
+    attempt = password || i < 0 ? -1 : i, new_fails = 0, auth_failed = false;
+    char p[65];
+    snprintf(p, sizeof p, "%s", password ? password : i >= 0 ? saved[i].pass : "");
+    try_network(name, p);
+    xSemaphoreGive(lock);
 }
 
 void net_forget(void) {
-    set_state(OFF);
     esp_timer_stop(retry);
     esp_wifi_disconnect();
-    wifi_config_t c = {0};
-    esp_wifi_set_config(WIFI_IF_STA, &c);
-    if (started && esp_wifi_stop() == ESP_OK) started = false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    int i = saved_find(ssid);
+    if (i >= 0) {
+        memmove(saved + i, saved + i + 1, sizeof saved[0] * (size_t)(SAVED - 1 - i));
+        memset(saved + SAVED - 1, 0, sizeof saved[0]);
+        saved_store();
+    }
+    bool more = saved_count() > 0;
+    state = OFF, auth_failed = false;
+    if (more) attempt = 0, try_network(saved[0].ssid, saved[0].pass);
+    xSemaphoreGive(lock);
+    if (!more && started && esp_wifi_stop() == ESP_OK) started = false;
 }
 
 void net_status(char *buf, size_t cap) {
