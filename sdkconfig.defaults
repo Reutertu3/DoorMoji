@@ -28,6 +28,11 @@ CONFIG_LCD_RGB_ISR_IRAM_SAFE=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # Wi-Fi RX buffers in internal RAM: 10 are enough for the web page; the instruction cache needs the RAM.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+# Internal RAM for the display: fewer static TX buffers, and the Wi-Fi code runs from PSRAM (about 30 KB). The
+# web page and the scan need little Wi-Fi speed.
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
 
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
