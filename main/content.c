@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "effect.h"
 #include "lvgl.h"
 #include "proto.h"
 
@@ -17,6 +18,111 @@ static uint16_t frame, pal[256];
 static const uint8_t *shown;  // the indices on the canvas now; NULL: the canvas holds no frame
 static lv_timer_t *timer;
 static char *text_copy;
+
+// The effect above the content (effect.c). Only the areas of the rectangles that moved are drawn again. Each area
+// costs about as much as FX_JOIN pixels (test on the board): near rectangles go into one area. FX_AREAS stays below
+// LV_INV_BUF_SIZE (32), else LVGL draws the full screen.
+#define FX_AREAS 24
+#define FX_JOIN 1536
+static struct {
+    dm_fx fx;
+    dm_fx_item a[DM_FX_ITEMS], b[DM_FX_ITEMS];
+} *fx;  // one block: PSRAM in the firmware
+static dm_fx_item *items, *prev;
+static size_t n_items;
+static lv_obj_t *fx_obj;
+static lv_timer_t *fx_timer;
+static uint32_t fx_start_ms, fx_steps;  // the steps that the simulation made since fx_start_ms
+static lv_area_t dirty[FX_AREAS];
+static int n_dirty;
+
+static bool fx_area(const dm_fx_item *it, lv_area_t *a) {
+    *a = (lv_area_t){it->x, it->y, it->x + it->w - 1, it->y + it->h - 1};
+    if (a->x1 < 0) a->x1 = 0;
+    if (a->y1 < 0) a->y1 = 0;
+    if (a->x2 > DM_WIDTH - 1) a->x2 = DM_WIDTH - 1;
+    if (a->y2 > DM_HEIGHT - 1) a->y2 = DM_HEIGHT - 1;
+    return a->x1 <= a->x2 && a->y1 <= a->y2;
+}
+
+static int32_t area_size(const lv_area_t *a) { return (a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1); }
+
+static lv_area_t joined(const lv_area_t *a, const lv_area_t *b) {
+    return (lv_area_t){LV_MIN(a->x1, b->x1), LV_MIN(a->y1, b->y1), LV_MAX(a->x2, b->x2), LV_MAX(a->y2, b->y2)};
+}
+
+// Adds the area of a rectangle to an area near it, or to the area that grows least when the list is full.
+static void mark(const dm_fx_item *it) {
+    lv_area_t r;
+    if (!fx_area(it, &r)) return;
+    int best = 0;
+    int32_t least = INT32_MAX;
+    for (int i = 0; i < n_dirty; i++) {
+        lv_area_t u = joined(&dirty[i], &r);
+        int32_t grow = area_size(&u) - area_size(&dirty[i]);
+        if (grow <= area_size(&r) + FX_JOIN) {
+            dirty[i] = u;
+            return;
+        }
+        if (grow < least) least = grow, best = i;
+    }
+    if (n_dirty < FX_AREAS) dirty[n_dirty++] = r;
+    else dirty[best] = joined(&dirty[best], &r);
+}
+
+// The simulation follows the clock: when drawing is slow, it makes more steps, so the effect keeps its speed.
+static void fx_tick(lv_timer_t *t) {
+    (void)t;
+    uint32_t due = lv_tick_elaps(fx_start_ms) / DM_FX_TICK_MS;
+    for (int k = 0; k < 4 && fx_steps < due; k++, fx_steps++) dm_fx_step(&fx->fx);
+    fx_steps = due;  // more than 4 steps behind (a pause): no fast forward
+    dm_fx_item *old = items;
+    size_t n_old = n_items;
+    items = prev, prev = old;
+    n_items = dm_fx_items(&fx->fx, items, DM_FX_ITEMS);
+    n_dirty = 0;
+    for (size_t i = 0; i < n_old || i < n_items; i++) {
+        if (i < n_old && i < n_items && !memcmp(&prev[i], &items[i], sizeof *items)) continue;  // the wire
+        if (i < n_old) mark(&prev[i]);
+        if (i < n_items) mark(&items[i]);
+    }
+    for (int i = 0; i < n_dirty; i++) lv_obj_invalidate_area(fx_obj, &dirty[i]);
+}
+
+static void fx_draw(lv_event_t *e) {
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *clip = &layer->_clip_area;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    for (size_t i = 0; i < n_items; i++) {
+        const dm_fx_item *it = &items[i];
+        lv_area_t a = {it->x, it->y, it->x + it->w - 1, it->y + it->h - 1};
+        if (!it->opa || a.x2 < clip->x1 || a.x1 > clip->x2 || a.y2 < clip->y1 || a.y1 > clip->y2) continue;
+        d.bg_color = lv_color_hex(it->color), d.bg_opa = it->opa, d.radius = it->radius;
+        lv_draw_rect(layer, &d, &a);
+    }
+}
+
+static void fx_stop(void) {
+    if (!fx) return;
+    lv_timer_delete(fx_timer), fx_timer = NULL;
+    free(fx), fx = NULL;
+    n_items = 0;
+    lv_obj_invalidate(fx_obj);
+}
+
+static int fx_start(const dm_effect *e) {
+    fx_stop();
+    fx = malloc(sizeof *fx);
+    if (!fx) return DM_ERR_MEMORY;
+    dm_fx_init(&fx->fx, e);
+    items = fx->a, prev = fx->b;
+    n_items = dm_fx_items(&fx->fx, items, DM_FX_ITEMS);
+    fx_start_ms = lv_tick_get(), fx_steps = 0;
+    fx_timer = lv_timer_create(fx_tick, DM_FX_TICK_MS, NULL);
+    lv_obj_invalidate(fx_obj);
+    return DM_OK;
+}
 
 static lv_color_t color(dm_rgb c) { return lv_color_make(c.r, c.g, c.b); }
 
@@ -67,6 +173,7 @@ static void next_frame(lv_timer_t *t) {
 }
 
 static void clear(void) {
+    fx_stop();
     if (timer) lv_timer_delete(timer), timer = NULL;
     free(image.data);
     image.data = NULL;
@@ -117,6 +224,11 @@ void content_init(void) {
     if (pixels) lv_canvas_set_buffer(canvas, pixels, DM_WIDTH, DM_HEIGHT, LV_COLOR_FORMAT_RGB565);
     label = lv_label_create(root);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    fx_obj = lv_obj_create(root);
+    lv_obj_remove_style_all(fx_obj);
+    lv_obj_set_size(fx_obj, DM_WIDTH, DM_HEIGHT);
+    lv_obj_remove_flag(fx_obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(fx_obj, fx_draw, LV_EVENT_DRAW_MAIN, NULL);
 
     notice_font = lv_tiny_ttf_create_data(b612_bold_ttf, b612_bold_ttf_len, 56);
     notice = lv_label_create(lv_layer_top());
@@ -139,6 +251,12 @@ void content_init(void) {
 
 int content_apply(uint8_t type, const uint8_t *p, uint32_t len) {
     if (len > DM_MAX_PAYLOAD) return DM_ERR_SIZE;
+    if (type == DM_EFFECT) {
+        dm_effect e;
+        int r = dm_effect_parse(p, len, &e);
+        if (r == DM_OK) r = content_apply(e.type, e.payload, e.len);
+        return r == DM_OK ? fx_start(&e) : r;
+    }
     if (type == DM_TEXT) {
         dm_text t;
         int r = dm_text_parse(p, len, &t);
@@ -170,12 +288,14 @@ void content_sleep(bool off) {
     if (off) lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(root, LV_OBJ_FLAG_HIDDEN);
     if (timer) off ? lv_timer_pause(timer) : lv_timer_resume(timer);
+    if (fx_timer) off ? lv_timer_pause(fx_timer) : lv_timer_resume(fx_timer);
 }
 
 lv_obj_t *content_root(void) { return root; }
 
 void content_pause(bool on) {
     if (timer) on ? lv_timer_pause(timer) : lv_timer_resume(timer);
+    if (fx_timer) on ? lv_timer_pause(fx_timer) : lv_timer_resume(fx_timer);
 }
 
 void content_notice(const char *text) {

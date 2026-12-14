@@ -20,6 +20,7 @@
 #include "miniz.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "demo.h"
 #include "player.h"
 #include "proto.h"
 #include "seq.h"
@@ -71,35 +72,42 @@ static bool seq_erase(uint32_t off, uint32_t n) { return !esp_partition_erase_ra
 typedef struct {
     uint32_t magic, len, crc;
     uint8_t type;
+    uint8_t tap;  // 1: a quick status from the menu (menu_allow_tap)
 } store_header;
 
 static const esp_partition_t *store_part(void) {
     return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "content");
 }
 
-static void store_save(uint8_t type, const uint8_t *p, uint32_t len) {
+static void store_save(uint8_t type, const uint8_t *p, uint32_t len, bool tap) {
     const esp_partition_t *part = store_part();
     if (!part || STORE_DATA + len > part->size) return;
     // The header goes last: a power loss during the write leaves no header, not a broken image.
     size_t erase = (STORE_DATA + len + 4095) & ~4095u;
-    store_header h = {STORE_MAGIC, len, dm_crc32(0, p, len), type};
+    store_header h;
+    memset(&h, 0, sizeof h);
+    h.magic = STORE_MAGIC, h.len = len, h.crc = dm_crc32(0, p, len), h.type = type, h.tap = tap;
     if (esp_partition_erase_range(part, 0, erase) || esp_partition_write(part, STORE_DATA, p, len) ||
         esp_partition_write(part, 0, &h, sizeof h))
         ESP_LOGE(TAG, "store: write failed");
 }
 
-static void store_load(void) {
+static bool store_load(void) {
     const esp_partition_t *part = store_part();
     store_header h;
-    if (!part || esp_partition_read(part, 0, &h, sizeof h) || h.magic != STORE_MAGIC || h.len > DM_MAX_PAYLOAD) return;
+    int r = DM_ERR_FORMAT;
+    if (!part || esp_partition_read(part, 0, &h, sizeof h) || h.magic != STORE_MAGIC || h.len > DM_MAX_PAYLOAD)
+        return false;
     uint8_t *p = malloc(h.len ? h.len : 1);
     if (p && !esp_partition_read(part, STORE_DATA, p, h.len) && dm_crc32(0, p, h.len) == h.crc) {
         lvgl_port_lock(0);
-        int r = content_apply(h.type, p, h.len);
+        r = content_apply(h.type, p, h.len);
+        menu_allow_tap(r == DM_OK && h.tap == 1);
         lvgl_port_unlock();
         ESP_LOGI(TAG, "stored content 0x%02x, %lu bytes: status %d", h.type, (unsigned long)h.len, r);
     }
     free(p);
+    return r == DM_OK;
 }
 
 static menu_settings settings_load(void) {
@@ -212,7 +220,7 @@ static void app_task(void *arg) {
             lvgl_port_lock(0);
             r = menu_set_pin(m.payload, m.len);
             lvgl_port_unlock();
-        } else if (m.type == DM_TEXT || m.type == DM_IMAGE) {
+        } else if (m.type == DM_TEXT || m.type == DM_IMAGE || m.type == DM_EFFECT) {
             lvgl_port_lock(0);
             player_stop();
             r = content_apply(m.type, m.payload, m.len);
@@ -236,7 +244,14 @@ static void app_task(void *arg) {
         ESP_LOGI(TAG, "message 0x%02x, %lu bytes: status %d", m.type, (unsigned long)m.len, r);
         if (m.reply) ble_send_result((uint8_t)r);
         if (m.waiter) web_result = r, xTaskNotifyGive(m.waiter);
-        if (r == DM_OK && (m.type == DM_TEXT || m.type == DM_IMAGE)) store_save(m.type, m.payload, m.len);
+        bool from_menu = !m.reply && !m.waiter;
+        bool content = m.type == DM_TEXT || m.type == DM_IMAGE || m.type == DM_EFFECT;
+        if (r == DM_OK && (content || m.type == DM_SEQ_END)) {
+            lvgl_port_lock(0);
+            menu_allow_tap(from_menu);
+            lvgl_port_unlock();
+        }
+        if (r == DM_OK && content) store_save(m.type, m.payload, m.len, from_menu);
         free(m.payload);
     }
 }
@@ -263,9 +278,18 @@ void app_main(void) {
     if (seq_part) seq_store.size = seq_part->size, dm_seq_init(&seq_store);
     int r = player_start(esp_random());
     lvgl_port_unlock();
-    if (r != DM_OK) store_load();
+    // No content from the app yet (first start): the built-in sequence plays until the app sends something.
+    if (r != DM_OK && !store_load() && seq_part) {
+        r = dm_demo_install();
+        lvgl_port_lock(0);
+        if (r == DM_OK) r = player_start(esp_random());
+        menu_allow_tap(r == DM_OK);
+        lvgl_port_unlock();
+        ESP_LOGI(TAG, "built-in sequence: status %d", r);
+    }
 
-    xTaskCreatePinnedToCore(app_task, "app", 20 * 1024, NULL, 5, NULL, 1);
+    // The inflater state is on the heap (dm_inflate): the stack needs no room for it.
+    xTaskCreatePinnedToCore(app_task, "app", 12 * 1024, NULL, 5, NULL, 1);
     ble_start(on_message);
     static const web_platform web = {web_apply,      web_pin_check,  menu_status,       web_settings,
                                      web_sleep,      ble_forget_all, ble_allow_pairing, web_random};

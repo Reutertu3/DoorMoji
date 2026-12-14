@@ -33,6 +33,8 @@ typedef struct {
 void menu_init(const menu_platform *p, menu_settings s);
 void menu_brightness(uint8_t level);  // the brightness from the phone
 void menu_open(void);
+// True while a quick status or the built-in sequence shows: then a tap shows the next quick status.
+void menu_allow_tap(bool on);
 // A new PIN from the paired phone (its link is encrypted and authenticated). Returns a DM_ status.
 int menu_set_pin(const uint8_t *pin, uint32_t len);
 // For the web page: the PIN check with the lock of the keypad (DM_PIN_ codes), the settings, the screen-off time.

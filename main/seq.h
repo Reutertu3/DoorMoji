@@ -1,4 +1,4 @@
-// Sequences: up to 64 TEXT or IMAGE screens with a hold time and a transition each (PROTOCOL.md, SEQ_BEGIN).
+// Sequences: up to 64 TEXT, IMAGE or EFFECT screens with a hold time and a transition each (PROTOCOL.md, SEQ_BEGIN).
 // The sequence data stays in a store (the flash partition "sequence", a file in the simulator): a header in the
 // first 4 KB, then the sequence data as the app encodes it. Platform-neutral. Call from one task at a time.
 #pragma once

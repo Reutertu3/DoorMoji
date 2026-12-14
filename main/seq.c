@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "effect.h"
 #include "proto.h"
 
 #define MAGIC 0x31514D44  // "DMQ1"
@@ -48,7 +49,7 @@ static uint32_t parse_head(const uint8_t *p, uint32_t len, bool *random, uint16_
 static int parse_step(const uint8_t *p, dm_seq_step *s) {
     s->type = p[0], s->transition = p[1];
     s->transition_ms = le16(p + 2), s->hold_ms = le32(p + 4), s->len = le32(p + 8);
-    if ((s->type != DM_TEXT && s->type != DM_IMAGE) || s->transition >= DM_TRANSITIONS ||
+    if ((s->type != DM_TEXT && s->type != DM_IMAGE && s->type != DM_EFFECT) || s->transition >= DM_TRANSITIONS ||
         s->transition_ms > DM_SEQ_TRANSITION_MAX || s->hold_ms < DM_SEQ_HOLD_MIN || s->hold_ms > DM_SEQ_HOLD_MAX)
         return DM_ERR_FORMAT;
     return s->len > DM_MAX_PAYLOAD ? DM_ERR_SIZE : DM_OK;
@@ -88,11 +89,19 @@ int dm_seq_add(const uint8_t *p, uint32_t len) {
     if (s.len != len - 14) return DM_ERR_FORMAT;
     if (len - 2 > rx.total - rx.written) return DM_ERR_SIZE;
     const uint8_t *payload = p + 14;
-    if (s.type == DM_TEXT) {
+    uint8_t type = s.type;
+    uint32_t n = s.len;
+    if (type == DM_EFFECT) {
+        dm_effect e;
+        r = dm_effect_parse(payload, n, &e);
+        if (r != DM_OK) return r;
+        type = e.type, payload = e.payload, n = e.len;
+    }
+    if (type == DM_TEXT) {
         dm_text t;
-        r = dm_text_parse(payload, s.len, &t);
+        r = dm_text_parse(payload, n, &t);
     } else {
-        r = dm_image_check(payload, s.len);
+        r = dm_image_check(payload, n);
     }
     if (r != DM_OK) return r;
     if (!store_write(p + 2, len - 2)) return DM_ERR_MEMORY;

@@ -6,6 +6,8 @@
 #include <zlib.h>
 
 #include "config.h"
+#include "demo.h"
+#include "effect.h"
 #include "pin.h"
 #include "proto.h"
 #include "seq.h"
@@ -202,6 +204,123 @@ static void seq_tests(void) {
     assert(dm_seq_next(3, false, 2, &seed) == 0 && dm_seq_next(1, true, 0, &seed) == 0);
 }
 
+// The built-in sequence: it goes through the same checks as a sequence from the app, and each payload decodes.
+static void demo_tests(void) {
+    static const dm_seq_store st = {st_read, st_write, st_erase, STORE_SIZE};
+    static dm_seq q;
+    static uint8_t payload[4096];
+    dm_seq_init(&st);
+    memset(store, 0xFF, sizeof store);
+    assert(dm_demo_install() == DM_OK);
+    assert(dm_seq_load(&q) == DM_OK && q.count == 4 && !q.random && !strcmp(q.name, "Welcome"));
+    for (int i = 0; i < q.count; i++) {
+        const dm_seq_step *s = &q.steps[i];
+        assert(s->len <= sizeof payload && dm_seq_read(s, payload));
+        if (s->type == DM_TEXT) {
+            dm_text t;
+            assert(dm_text_parse(payload, s->len, &t) == DM_OK && t.size >= 100);
+            continue;
+        }
+        dm_image im;
+        assert(s->type == DM_IMAGE && dm_image_decode(payload, s->len, &im) == DM_OK);
+        assert(im.w == 16 && im.h == 16 && im.colors == 16 && im.data[3 * 6] == 0xFF);  // palette 6: yellow
+        uint16_t delay;
+        const uint8_t *px = dm_image_frame(&im, 0, &delay);
+        assert(px[0] == 0 && px[i == 0 ? 5 : 18] == 3);  // background, then the dark outline (smile, heart)
+        if (i == 0) assert(im.frames == 2 && delay == 2500 && dm_image_frame(&im, 1, &delay) && delay == 400);
+        free(im.data);
+    }
+    // A text from the app ends it, as a sequence from the app.
+    dm_seq_deactivate();
+    assert(dm_seq_load(&q) != DM_OK);
+}
+
+// A checksum of the rectangles of all four effects for 300 steps. src/effects.rs of DoorMoji Studio has the same
+// test with the same value: the preview of the app shows what the display shows.
+static uint32_t effect_checksum(void) {
+    static dm_fx fx;
+    static dm_fx_item items[DM_FX_ITEMS];
+    dm_effect e = {4, {DM_FX_SNOW, DM_FX_FIREWORKS, DM_FX_SPARKLE, DM_FX_LIGHTS}, {5, 10, 5, 5}};
+    dm_fx_init(&fx, &e);
+    uint32_t sum = 0;
+    for (int t = 0; t < 300; t++) {
+        dm_fx_step(&fx);
+        size_t n = dm_fx_items(&fx, items, DM_FX_ITEMS);
+        for (size_t i = 0; i < n; i++) {
+            const dm_fx_item *it = &items[i];
+            sum = sum * 31u + (uint32_t)(it->x * 7 + it->y * 13 + it->w + it->h * 3 + it->radius * 5 + it->opa * 11) +
+                  it->color;
+        }
+    }
+    return sum;
+}
+
+static void effect_tests(void) {
+    dm_effect e;
+    const uint8_t good[] = {2, DM_FX_SNOW, 1, DM_FX_LIGHTS, 10, DM_TEXT, 1, 2, 3};
+    assert(dm_effect_parse(good, sizeof good, &e) == DM_OK && e.count == 2 && e.id[1] == DM_FX_LIGHTS);
+    assert(e.amount[1] == 10 && e.type == DM_TEXT && e.payload == good + 6 && e.len == 3);
+    assert(dm_effect_parse(good, 6, &e) == DM_OK && e.len == 0);
+    assert(dm_effect_parse(good, 5, &e) == DM_ERR_FORMAT && dm_effect_parse(good, 0, &e) == DM_ERR_FORMAT);
+    // Count, id, amount, content type.
+    const uint8_t bad[][6] = {{0, DM_TEXT}, {5, 1, 1, 1, 1, 1}, {1, 0, 1, DM_TEXT}, {1, DM_FX_COUNT, 1, DM_TEXT},
+                              {1, 1, 0, DM_TEXT}, {1, 1, 11, DM_TEXT}, {1, 1, 1, DM_EFFECT}, {1, 1, 1, DM_PIN}};
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) assert(dm_effect_parse(bad[i], 6, &e) == DM_ERR_FORMAT);
+
+    // An EFFECT step in a sequence: the display checks the effects and the TEXT in it.
+    static const dm_seq_store st = {st_read, st_write, st_erase, STORE_SIZE};
+    static dm_seq q;
+    dm_seq_init(&st);
+    const uint8_t text[] = {255, 255, 255, 0, 0, 0, 96, 0, 0, 'H', 'i'};
+    uint8_t data[64] = {DM_SEQ_VERSION, 0, 1, 0, 0}, step[2 + 64] = {0, 0};
+    uint32_t plen = 3 + sizeof text, len = 5 + 12 + plen;
+    uint8_t head[12] = {DM_EFFECT, DM_FADE, 0, 0, 0xE8, 0x03, 0, 0, (uint8_t)plen, 0, 0, 0};
+    memcpy(data + 5, head, 12);
+    data[17] = 1, data[18] = DM_FX_SNOW, data[19] = 3, data[20] = DM_TEXT;
+    memcpy(data + 21, text, sizeof text);
+    uint8_t begin[9] = {(uint8_t)len, 0, 0, 0, DM_SEQ_VERSION, 0, 1, 0, 0};
+    memcpy(step + 2, data + 5, len - 5);
+    assert(dm_seq_begin(begin, 9) == DM_OK && dm_seq_add(step, 2 + len - 5) == DM_OK);
+    uint32_t crc = dm_crc32(0, data, len);
+    assert(send_end(crc) == DM_OK && dm_seq_load(&q) == DM_OK && q.steps[0].type == DM_EFFECT);
+    // Step bytes: index (2), step header (12), effect count, id, amount, content type, the TEXT payload.
+    step[2 + 12 + 4 + 6] = 0;  // font size 0
+    assert(dm_seq_begin(begin, 9) == DM_OK && dm_seq_add(step, 2 + len - 5) == DM_ERR_FORMAT);
+    step[2 + 12 + 4 + 6] = 96, step[2 + 12 + 1] = 0;  // effect id 0
+    assert(dm_seq_begin(begin, 9) == DM_OK && dm_seq_add(step, 2 + len - 5) == DM_ERR_FORMAT);
+    step[2 + 12 + 1] = DM_FX_SNOW;
+    assert(dm_seq_begin(begin, 9) == DM_OK && dm_seq_add(step, 2 + len - 5) == DM_OK);
+
+    // The simulation: counts, the screen, the item limit.
+    static dm_fx fx;
+    static dm_fx_item items[DM_FX_ITEMS];
+    e = (dm_effect){1, {DM_FX_SNOW}, {5}};
+    dm_fx_init(&fx, &e);
+    for (int t = 0; t < 1000; t++) dm_fx_step(&fx);
+    assert(dm_fx_items(&fx, items, DM_FX_ITEMS) == 60);
+    for (int i = 0; i < 60; i++) assert(items[i].x >= -6 && items[i].x <= DM_WIDTH && items[i].y >= -6 && items[i].y <= DM_HEIGHT);
+
+    e = (dm_effect){1, {DM_FX_FIREWORKS}, {10}};
+    dm_fx_init(&fx, &e);
+    size_t most = 0;
+    for (int t = 0; t < 900; t++) {
+        dm_fx_step(&fx);
+        size_t n = dm_fx_items(&fx, items, DM_FX_ITEMS);
+        if (n > most) most = n;
+        for (size_t i = 0; i < n; i++) assert(items[i].opa > 0);
+    }
+    assert(most > 32 && most <= DM_FX_PARTICLES);  // a rocket exploded
+
+    e = (dm_effect){1, {DM_FX_LIGHTS}, {1}};
+    dm_fx_init(&fx, &e);
+    assert(dm_fx_items(&fx, items, DM_FX_ITEMS) == DM_WIDTH / 4 + 3 * 10);
+    e = (dm_effect){4, {DM_FX_LIGHTS, DM_FX_LIGHTS, DM_FX_LIGHTS, DM_FX_LIGHTS}, {10, 10, 10, 10}};
+    dm_fx_init(&fx, &e);
+    assert(dm_fx_items(&fx, items, DM_FX_ITEMS) == DM_FX_ITEMS);
+
+    assert(effect_checksum() == 0x606FBFE0u);
+}
+
 // The transitions: from red to blue. out must change only inside the areas that dm_transition reports.
 #define PX (DM_WIDTH * DM_HEIGHT)
 static uint16_t from_px[PX], to_px[PX], out_px[PX], prev_px[PX], direct_px[PX];
@@ -367,6 +486,8 @@ int main(void) {
     assert(req("POST", "/api/login", NULL, "0000") == 429 && req("POST", "/api/login", NULL, "1234") == 429);
 
     seq_tests();
+    demo_tests();
+    effect_tests();
     transition_tests();
     puts("proto-test: all tests pass");
     return 0;

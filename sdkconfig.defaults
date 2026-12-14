@@ -10,6 +10,9 @@ CONFIG_FREERTOS_HZ=1000
 # panel DMA and for drawing). Power: board_init lowers the CPU clock when it has nothing to do (DFS).
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_ESP32S3_DATA_CACHE_64KB=y
+# The code runs from PSRAM: LVGL draws each area with much code, and 16 KB of instruction cache gave
+# 0.7 ms for each area (test on the board).
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 CONFIG_PM_ENABLE=y
 
@@ -23,9 +26,13 @@ CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_LCD_RGB_ISR_IRAM_SAFE=y
 # Wi-Fi and lwIP buffers in PSRAM: the internal RAM stays free for DMA and Bluetooth.
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# Wi-Fi RX buffers in internal RAM: 10 are enough for the web page; the instruction cache needs the RAM.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
 
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
+# NimBLE host buffers in PSRAM: Wi-Fi needs the internal RAM for its DMA buffers.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
 CONFIG_BT_NIMBLE_MAX_BONDS=4
 CONFIG_BT_NIMBLE_NVS_PERSIST=y

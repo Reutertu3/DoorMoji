@@ -43,6 +43,11 @@ from the vendor of the board.
   Fade, Slide, Flip clock, Flip disc, Dissolve or Blinds. The display plays the sequence in order or in a random
   order. It keeps the sequence in flash and plays it again after power-on. New content from the phone, the web
   page or a quick status stops the sequence.
+- Effects: snow, fireworks, sparkle and fairy lights above a text or an image (EFFECT in PROTOCOL.md). The display
+  draws them live, so the picture below keeps its full size. A sequence screen can have effects too.
+- When the display has no content from the phone yet (first start), it plays a built-in sequence "Welcome": a
+  smile that winks, "Hello!", a heart, "Welcome". The first content from the phone, the web page or a quick
+  status replaces it.
 - Before a phone can send, it must pair. The display shows a 6-digit code. Type this code on the phone.
 - A new phone can pair only in two conditions:
   - No phone is paired yet.
@@ -51,6 +56,10 @@ from the vendor of the board.
   This prevents a person at the door from taking control of the display.
 
 ### Touch menu
+
+While a quick status or the built-in sequence shows, tap the screen to show the next quick status. You do not
+need the phone. Content from the phone or the web page stays: a tap does not change it. A tap that switches the
+screen on does not change the status. To disable the tap, set `DM_TAP_NEXT_STATUS` to 0 in `main/config.h`.
 
 Hold a finger on the screen for 1 second. The menu opens:
 
@@ -121,6 +130,8 @@ the screen-off time, change the PIN, open the pairing window and forget all phon
 | `main/menu.c` | The touch menu, the Settings page and the screen-off timer (LVGL 9). No platform code. |
 | `main/seq.c` | Sequences: receive, store and check; the transitions. No platform code. |
 | `main/player.c` | Plays the stored sequence with its transitions (LVGL 9). No platform code. |
+| `main/demo.c` | The built-in sequence for the first start. No platform code. |
+| `main/effect.c` | The effects: a particle simulation that gives rectangles to draw. No platform code. |
 | `main/pin.c` | PIN check and lock after wrong PINs. No platform code. |
 | `main/web.c` | The web page and its API. No platform code. |
 | `main/web/index.html` | The web page. The build puts it into the firmware. |

@@ -51,8 +51,9 @@ static lv_obj_t *panel, *title, *bt_button, *page_main, *page_pin, *page_bt, *pa
 static lv_obj_t *status, *slider, *sleep_matrix, *pin_dots, *pin_message, *bt_status, *bt_message, *forget;
 static lv_obj_t *wifi_status, *wifi_list, *pass_area;
 static lv_font_t *font, *small;
-static bool asleep, forget_armed;
-static uint32_t slept_at;
+static bool asleep, forget_armed, tap_allowed;
+static uint32_t slept_at, woke_at;
+static unsigned preset_shown = N(presets) - 1;  // the first tap shows the first quick status
 static dm_pin_guard guard;
 static pin_mode mode;
 static char entered[DM_PIN_MAX + 1], new_pin[DM_PIN_MAX + 1];
@@ -90,7 +91,7 @@ static void sleep_now(void) {
 }
 
 static void wake(void) {
-    asleep = false;
+    asleep = false, woke_at = lv_tick_get();
     content_sleep(false);
     player_sleep(false);
     plat->backlight(set.brightness);
@@ -232,8 +233,8 @@ static void on_off(lv_event_t *e) {
     sleep_now();
 }
 
-static void on_preset(lv_event_t *e) {
-    unsigned i = (unsigned)(uintptr_t)lv_event_get_user_data(e);
+static void show_preset(unsigned i) {
+    preset_shown = i;
     uint32_t c = presets[i].color, bg = DM_QUICK_STATUS_BG;
     dm_text t = {.fg = {(uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c},
                  .bg = {(uint8_t)(bg >> 16), (uint8_t)(bg >> 8), (uint8_t)bg},
@@ -241,7 +242,19 @@ static void on_preset(lv_event_t *e) {
     uint8_t p[128];
     uint32_t n = dm_text_build(&t, p, sizeof p);
     if (n) plat->show(p, n);
+}
+
+static void on_preset(lv_event_t *e) {
+    show_preset((unsigned)(uintptr_t)lv_event_get_user_data(e));
     close_menu();
+}
+
+// Content from the phone or the web page stays: the tap does nothing then. The tap that wakes the screen does not
+// change the status.
+static void on_tap(lv_event_t *e) {
+    (void)e;
+    if (DM_TAP_NEXT_STATUS && tap_allowed && !asleep && lv_tick_elaps(woke_at) > DM_LONG_PRESS_MS)
+        show_preset((preset_shown + 1) % N(presets));
 }
 
 static void on_slider(lv_event_t *e) {
@@ -600,6 +613,7 @@ void menu_init(const menu_platform *p, menu_settings s) {
     for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
         lv_indev_set_long_press_time(i, DM_LONG_PRESS_MS);
     lv_obj_add_event_cb(lv_screen_active(), on_long_press, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(lv_screen_active(), on_tap, LV_EVENT_SHORT_CLICKED, NULL);
     lv_timer_create(tick, 500, NULL);
 
     panel = lv_obj_create(lv_layer_top());
@@ -658,6 +672,8 @@ void menu_set_sleep(uint8_t index) {
     lv_buttonmatrix_set_button_ctrl(sleep_matrix, index, LV_BUTTONMATRIX_CTRL_CHECKED);
     plat->save(&set);
 }
+
+void menu_allow_tap(bool on) { tap_allowed = on; }
 
 void menu_open(void) {
     refresh_status();

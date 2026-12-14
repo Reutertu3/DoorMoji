@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "content.h"
+#include "demo.h"
 #include "menu.h"
 #include "lvgl.h"
 #include "player.h"
@@ -61,22 +62,25 @@ static void shot(void) {
     fclose(f);
 }
 
-// The store of the device keeps the last text or image: here a file with the type byte and the payload.
-static void store_save(uint8_t type, const uint8_t *p, uint32_t len) {
+// The store of the device keeps the last text or image: here a file with the type byte and the payload. Bit 7 of
+// the type byte: a quick status from the menu (menu_allow_tap).
+static void store_save(uint8_t type, const uint8_t *p, uint32_t len, bool tap) {
     FILE *f = fopen(store_path, "wb");
     if (!f) return;
-    fputc(type, f);
+    fputc(type | (tap ? 0x80 : 0), f);
     fwrite(p, 1, len, f);
     fclose(f);
 }
 
-static void store_load(void) {
+static bool store_load(void) {
     FILE *f = fopen(store_path, "rb");
-    if (!f) return;
+    if (!f) return false;
     static uint8_t buf[DM_MAX_PAYLOAD + 1];
     size_t n = fread(buf, 1, sizeof buf, f);
     fclose(f);
-    if (n > 1) content_apply(buf[0], buf + 1, (uint32_t)n - 1);
+    bool ok = n > 1 && content_apply(buf[0] & 0x7F, buf + 1, (uint32_t)n - 1) == DM_OK;
+    menu_allow_tap(ok && buf[0] & 0x80);
+    return ok;
 }
 
 // The "sequence" partition of the device: a file of 8 MB. Bytes that the file does not have yet read as erased.
@@ -118,7 +122,8 @@ static void menu_save(const menu_settings *m) {
 
 static void menu_show(const uint8_t *p, uint32_t len) {
     player_stop();
-    if (content_apply(DM_TEXT, p, len) == DM_OK) dm_seq_deactivate(), store_save(DM_TEXT, p, len), shot();
+    if (content_apply(DM_TEXT, p, len) == DM_OK)
+        dm_seq_deactivate(), store_save(DM_TEXT, p, len, true), menu_allow_tap(true), shot();
 }
 
 // Bluetooth is simulated: a counter of paired phones and the end of the pairing window.
@@ -198,13 +203,13 @@ static int apply(uint8_t type, const uint8_t *p, uint32_t len) {
     if (type == DM_SEQ_END) {
         int status = dm_seq_end(p, len);
         if (status == DM_OK) status = player_start(seed());
-        if (status == DM_OK) shot();
+        if (status == DM_OK) menu_allow_tap(false), shot();
         return status;
     }
-    if (type != DM_TEXT && type != DM_IMAGE) return DM_ERR_FORMAT;
+    if (type != DM_TEXT && type != DM_IMAGE && type != DM_EFFECT) return DM_ERR_FORMAT;
     player_stop();
     int status = content_apply(type, p, len);
-    if (status == DM_OK) dm_seq_deactivate(), store_save(type, p, len), shot();
+    if (status == DM_OK) dm_seq_deactivate(), store_save(type, p, len, false), menu_allow_tap(false), shot();
     return status;
 }
 
@@ -330,7 +335,8 @@ int main(int argc, char **argv) {
     if (seq_fd < 0) return perror(seq_path), 1;
     static const dm_seq_store seq_store = {seq_read, seq_write, seq_erase, 0x800000};
     dm_seq_init(&seq_store);
-    if (player_start(seed()) != DM_OK) store_load();
+    if (player_start(seed()) != DM_OK && !store_load() && dm_demo_install() == DM_OK)
+        menu_allow_tap(player_start(seed()) == DM_OK);
     if (open_menu) menu_open();
     shot();
 

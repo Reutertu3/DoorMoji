@@ -1,12 +1,13 @@
 // Test of content.c: an animation draws only the changed box of each frame. After each frame step, each image
 // pixel on the display must have the colour of the frame. Then player.c: a sequence of two screens with a fade.
-// Run: build/content-test (or ctest).
+// Then the effects: the areas that content.c draws again leave no old particles. Run: build/content-test (or ctest).
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <zlib.h>
 
 #include "content.h"
+#include "effect.h"
 #include "lvgl.h"
 #include "player.h"
 #include "proto.h"
@@ -87,6 +88,31 @@ static void player_test(const uint16_t *buf) {
     assert(!player_status(status, sizeof status) && *corner == red);
 }
 
+// After each step of the effects, the screen is the same as a full redraw: no particle stays behind.
+static void effect_test(uint16_t *buf) {
+    static uint16_t full[DM_WIDTH * DM_HEIGHT];
+    const uint8_t msg[] = {4, DM_FX_SNOW, 10, DM_FX_FIREWORKS, 10, DM_FX_SPARKLE, 10, DM_FX_LIGHTS, 10,
+                           DM_TEXT, 255, 255, 255, 0, 0, 0, 48, 0, 0, 'H', 'i'};
+    assert(content_apply(DM_EFFECT, msg, sizeof msg) == DM_OK);
+    for (int k = 0; k < 40; k++) {
+        run(DM_FX_TICK_MS * 3);
+        memcpy(full, buf, sizeof full);
+        lv_obj_invalidate(lv_screen_active());
+        lv_refr_now(NULL);
+        assert(!memcmp(full, buf, sizeof full));
+    }
+    int lit = 0;
+    for (int i = 0; i < DM_WIDTH * DM_HEIGHT; i++) lit += buf[i] != 0;
+    assert(lit > 2000);  // the text alone has fewer pixels
+
+    // A new text without effect: the particles go.
+    const uint8_t text[] = {255, 255, 255, 0, 0, 0, 48, 0, 0, ' '};
+    assert(content_apply(DM_TEXT, text, sizeof text) == DM_OK);
+    run(DM_FX_TICK_MS * 3);
+    for (int i = 0; i < DM_WIDTH * DM_HEIGHT; i++) assert(buf[i] == 0);
+    assert(content_apply(DM_EFFECT, msg, 4) == DM_ERR_FORMAT);
+}
+
 int main(void) {
     lv_init();
     lv_tick_set_cb(ticks);
@@ -120,6 +146,7 @@ int main(void) {
         lv_timer_handler();
     }
     player_test(buf);
+    effect_test(buf);
     puts("content-test: all tests pass");
     return 0;
 }

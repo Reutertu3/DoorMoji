@@ -39,6 +39,9 @@
 // --- Touch menu and screen -------------------------------------------------------------------------------------
 
 #define DM_LONG_PRESS_MS 1000   // hold time that opens the menu
+// 1: a short tap on the screen shows the next quick status, without the phone. 0: a tap does nothing. A person at
+// the door can also tap.
+#define DM_TAP_NEXT_STATUS 1
 #define DM_MENU_IDLE_S 30       // the menu closes after this time without a touch
 #define DM_DEFAULT_BRIGHTNESS 200
 #define DM_DEFAULT_SLEEP 0      // "Screen off after": 0 never, 1: 1 min, 2: 5 min, 3: 15 min, 4: 1 h
@@ -60,8 +63,9 @@
 // it if the picture drifts sideways; raise it only together with a larger bounce buffer.
 #define DM_PCLK_HZ (18 * 1000 * 1000)
 #define DM_BOUNCE_LINES 10
-// PWM frequency of the backlight. Change it if the backlight whines or flickers on camera.
-#define DM_BACKLIGHT_HZ 5000
+// PWM frequency of the backlight. The PWM switches the EN pin of the boost LED driver, which starts slowly: at
+// 5 kHz the screen is much too dark (test on the board). Change it if the backlight whines or flickers on camera.
+#define DM_BACKLIGHT_HZ 1000
 // The lowest CPU clock (MHz) when the CPU has nothing to do. The CPU fills the bounce buffers in an interrupt;
 // at 80 MHz it can be too slow and the picture drifts. Try 80 on the board for more power saving.
 #define DM_PM_MIN_MHZ 160

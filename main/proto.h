@@ -9,12 +9,12 @@
 
 enum {
     DM_TEXT = 0x01, DM_IMAGE = 0x02, DM_BRIGHTNESS = 0x03, DM_PIN = 0x04,
-    DM_SEQ_BEGIN = 0x05, DM_SEQ_STEP = 0x06, DM_SEQ_END = 0x07, DM_RESULT = 0x80
+    DM_SEQ_BEGIN = 0x05, DM_SEQ_STEP = 0x06, DM_SEQ_END = 0x07, DM_EFFECT = 0x08, DM_RESULT = 0x80
 };
 enum { DM_OK = 0, DM_ERR_CRC = 1, DM_ERR_FORMAT = 2, DM_ERR_SIZE = 3, DM_ERR_MEMORY = 4, DM_ERR_BUSY = 5 };
 
 #define DM_HEADER 7                         // 'D' 'M' type len[4]
-#define DM_MAX_PAYLOAD (1024 * 1024)        // TEXT or IMAGE payload, also the size kept in flash
+#define DM_MAX_PAYLOAD (1024 * 1024)        // TEXT, IMAGE or EFFECT payload, also the size kept in flash
 #define DM_MAX_FRAME (DM_MAX_PAYLOAD + 14)  // a SEQ_STEP: index, step header and a full payload
 #define DM_MAX_DECODED (3 * 1024 * 1024)    // palette + frames after inflate (PSRAM)
 

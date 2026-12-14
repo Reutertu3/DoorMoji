@@ -39,7 +39,7 @@ All numbers are little endian.
 | --- | --- | --- |
 | 0 | 2 | Magic: `D` `M` (0x44 0x4D) |
 | 2 | 1 | Type |
-| 3 | 4 | Payload length *n*. Maximum 1 048 590 (a SEQ_STEP with a full payload). A TEXT or IMAGE payload has a maximum of 1 048 576. |
+| 3 | 4 | Payload length *n*. Maximum 1 048 590 (a SEQ_STEP with a full payload). A TEXT, IMAGE or EFFECT payload has a maximum of 1 048 576. |
 | 7 | *n* | Payload |
 | 7 + *n* | 4 | CRC-32 (zlib, polynomial 0xEDB88320) of the bytes from offset 2 to 6 + *n* |
 
@@ -58,6 +58,7 @@ The app sends one frame. Then it waits for the RESULT before it sends the next f
 | 0x05 | SEQ_BEGIN | App → display |
 | 0x06 | SEQ_STEP | App → display |
 | 0x07 | SEQ_END | App → display |
+| 0x08 | EFFECT | App → display |
 | 0x80 | RESULT | Display → app |
 
 ### TEXT (0x01)
@@ -113,9 +114,33 @@ animation plays without end.
 The display keeps the PIN in NVS. The old PIN is not necessary: only a paired phone with an encrypted,
 authenticated link can send this frame. Another length or another character gives FORMAT.
 
+### EFFECT (0x08)
+
+A TEXT or IMAGE with 1 to 4 animated effects above it. The display draws the effects: the picture below keeps its
+full size.
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0 | 1 | Effect count *n*, 1 to 4 |
+| 1 | 2*n* | Each effect: id (1 byte), amount 1 to 10 (1 byte) |
+| 1 + 2*n* | 1 | Content type: 0x01 TEXT or 0x02 IMAGE |
+| 2 + 2*n* | rest | The TEXT or IMAGE payload |
+
+| Id | Effect |
+| --- | --- |
+| 1 | Snow |
+| 2 | Fireworks |
+| 3 | Sparkle |
+| 4 | Fairy lights (along the top edge) |
+
+- The full EFFECT payload has a maximum of 1 048 576 bytes.
+- The effects are a particle simulation with 30 steps a second. `main/effect.c` of the firmware and `src/effects.rs`
+  of DoorMoji Studio have the same simulation: the preview of the app shows what the display shows.
+- An old firmware answers FORMAT. The app then tells the user to update the firmware.
+
 ### Sequences: SEQ_BEGIN (0x05), SEQ_STEP (0x06), SEQ_END (0x07)
 
-A sequence is a list of 1 to 64 screens. Each screen is a TEXT or an IMAGE payload with a hold time and a
+A sequence is a list of 1 to 64 screens. Each screen is a TEXT, IMAGE or EFFECT payload with a hold time and a
 transition. The display shows the screens in order, or in a random order without the same screen two times one
 after the other. An animated IMAGE plays during its hold time.
 
@@ -134,12 +159,12 @@ One step:
 
 | Offset | Size | Content |
 | --- | --- | --- |
-| 0 | 1 | Type: 0x01 TEXT or 0x02 IMAGE |
+| 0 | 1 | Type: 0x01 TEXT, 0x02 IMAGE or 0x08 EFFECT |
 | 1 | 1 | Transition to this step: 0 Cut, 1 Fade, 2 Slide, 3 Flip clock, 4 Flip disc, 5 Dissolve, 6 Blinds |
 | 2 | 2 | Transition time in ms, 0 to 5000 |
 | 4 | 4 | Hold time in ms, 500 to 86 400 000 |
 | 8 | 4 | Payload length *L*, maximum 1 048 576 |
-| 12 | *L* | The TEXT or IMAGE payload |
+| 12 | *L* | The TEXT, IMAGE or EFFECT payload |
 
 The transition of step 0 applies when step 0 comes after another step, and when the sequence starts. The
 reference of the transitions is `sequence::transition` in DoorMoji Studio (`src/sequence.rs`).
@@ -154,10 +179,11 @@ before, and it stops at the first error.
 | SEQ_END | CRC-32 of the full sequence data (4 bytes) | OK: the display plays the sequence; CRC: the CRC is not correct; FORMAT: steps missing |
 
 - The steps come in order. The display checks each step: the TEXT payload with the TEXT parser, the IMAGE payload
-  with the IMAGE header (it does not inflate the frames).
+  with the IMAGE header (it does not inflate the frames), the EFFECT payload with its header and the TEXT or IMAGE
+  in it.
 - A SEQ_BEGIN stops the sequence that plays. The screen keeps its picture. The old sequence is not valid from now
   on. If the link breaks before SEQ_END, the screen keeps the picture that it shows.
-- A TEXT or IMAGE message, or a quick status of the touch menu, stops the sequence and shows the new content. The
+- A TEXT, IMAGE or EFFECT message, or a quick status of the touch menu, stops the sequence and shows the new content. The
   sequence stays in the partition, but the display does not play it after power-on.
 - An old firmware answers FORMAT to SEQ_BEGIN. The app then tells the user to update the firmware.
 
@@ -202,7 +228,7 @@ The page sends the same payloads as the app.
 
 ## Storage
 
-The display keeps the last TEXT or IMAGE payload in the flash partition `content`. It keeps the last sequence in
+The display keeps the last TEXT, IMAGE or EFFECT payload in the flash partition `content`. It keeps the last sequence in
 the flash partition `sequence` (8 MB): a header (magic, length, CRC-32, active flag) in the first 4 KB, then the
 sequence data. After power-on, it plays the sequence if the sequence is complete, has the correct CRC and is
 active. Otherwise it shows the content of `content`. It
