@@ -2,6 +2,14 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.4 (2026-12-14)
+
+### Changed
+
+- **SIMD Fade.** A Fade between two full-screen pictures shows 17 pictures per second (before: 14). The ESP32-S3
+  blends 8 pixels in each step (`main/fade_s3.S`). At the start, the firmware compares the result with the C
+  formula, and uses the C blend if they are different. [GRAPHICS.md](GRAPHICS.md) has the measurements.
+
 ## 0.2.3 (2026-12-14)
 
 ### Changed

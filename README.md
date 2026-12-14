@@ -252,6 +252,7 @@ DOORMOJI_SIM=127.0.0.1:7777 cargo test --test simulator -- --nocapture
 | `main/preset.c` | The quick statuses |
 | `main/calib.c` | The colour calibration |
 | `main/seq.c`, `main/player.c` | Sequences and transitions |
+| `main/fade_s3.S` | The Fade with the SIMD instructions of the ESP32-S3 |
 | `main/effect.c` | The effects |
 | `main/pin.c` | The PIN and the lock |
 | `main/web.c`, `main/web/` | The web page and its API |

@@ -197,6 +197,16 @@ static uint16_t shade(uint16_t c, unsigned k) {
     return (uint16_t)(m | m >> 16);
 }
 
+// The three channels of a pixel in one word (green in the high half) and one multiplication for each picture; 32
+// steps of alpha (a + b = 32) keep the channels apart.
+static inline uint16_t fade_px(uint16_t f, uint16_t g, uint32_t a, uint32_t b) {
+    uint32_t p = (f | (uint32_t)f << 16) & 0x07E0F81F, q = (g | (uint32_t)g << 16) & 0x07E0F81F;
+    uint32_t m = ((p * b + q * a) >> 5) & 0x07E0F81F;
+    return (uint16_t)(m | m >> 16);
+}
+
+void (*dm_fade8)(uint16_t *o, const uint16_t *f, const uint16_t *g, int n8, unsigned a);
+
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
 static float disc_lt(int cx, int cy, float t) {
@@ -301,17 +311,20 @@ void dm_transition_area(uint8_t kind, const uint16_t *from, const uint16_t *to, 
     }
     switch (kind) {
     case DM_FADE: {
-        // The three channels of a pixel in one word (green in the high half) and one multiplication for each picture;
-        // 32 steps of alpha keep the channels apart.
         uint32_t a = (uint32_t)(t * 32 + .5f), b = 32 - a;
         for (int y = y0; y <= y1; y++) {
             uint16_t *o = row_of(dst, stride, x0, y0, x0, y);
             const uint16_t *f = from + (size_t)y * W, *g = to + (size_t)y * W;
-            for (int x = x0; x <= x1; x++) {
-                uint32_t p = (f[x] | (uint32_t)f[x] << 16) & 0x07E0F81F, q = (g[x] | (uint32_t)g[x] << 16) & 0x07E0F81F;
-                uint32_t m = ((p * b + q * a) >> 5) & 0x07E0F81F;
-                *o++ = (uint16_t)(m | m >> 16);
+            int x = x0;
+            // The SIMD part needs the same place in a 16-byte block for o, f and g.
+            uintptr_t at = (uintptr_t)(f + x) & 15;
+            if (dm_fade8 && x1 - x0 >= 15 && ((uintptr_t)(g + x) & 15) == at && ((uintptr_t)o & 15) == at) {
+                for (; (uintptr_t)(f + x) & 15; x++) *o++ = fade_px(f[x], g[x], a, b);
+                int n8 = (x1 - x + 1) / 8;
+                dm_fade8(o, f + x, g + x, n8, a);
+                o += n8 * 8, x += n8 * 8;
             }
+            for (; x <= x1; x++) *o++ = fade_px(f[x], g[x], a, b);
         }
         break;
     }
