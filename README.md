@@ -133,6 +133,8 @@ the browser keeps the files until the firmware gets a new version of them.
 - The CPU runs at 240 MHz when it draws, and at a lower frequency when it has nothing to do (`PM_MIN_MHZ`).
 - An animation draws only the part of the image that changed since the frame before.
 - When the screen is off, the backlight is off and the animation stops.
+- While the menu is open, the content stops. The display then refreshes and reads the touch each 10 ms, not each
+  33 ms (`DM_MENU_REFR_MS`). The keys answer sooner.
 - The radio sleeps between Bluetooth events. After the pairing window, the display advertises each second, not
   each 100 ms. When the phone sends nothing for 5 seconds, the display asks for a slow connection interval.
 
@@ -332,6 +334,7 @@ These values depend on the hardware. Change them in `main/config.h` if necessary
 | `DM_BOUNCE_LINES` | 10 | Increase it together with `DM_PCLK_HZ`. Do not set 0: the picture then moves when the PSRAM is busy. |
 | `DM_DRAW_LINES` | 12 | Lines of each strip buffer in internal RAM. More lines need less steps, but leave less RAM for Wi-Fi. |
 | `DM_PACE_US` | 300 | The screen flickers when a sequence step changes: increase it. |
+| `DM_MENU_REFR_MS` | 10 | The keys of the menu answer slowly: decrease it. |
 | `DM_BACKLIGHT_HZ` | 5 kHz | The backlight makes a noise or flickers on a camera. |
 | `DM_PM_MIN_MHZ` | 160 | The lowest CPU frequency. Try 80 for less power. If the picture drifts, set 160 again. |
 
@@ -339,8 +342,10 @@ These values depend on the hardware. Change them in `main/config.h` if necessary
 
 - If you forget the PIN, erase the flash: `idf.py erase-flash`. This also erases the content, the paired phones
   and the Wi-Fi network.
-- The firmware was not tested on the hardware yet. The simulator and the tests use the same protocol, rendering,
-  menu and web code. `board.c` (panel, touch, power), `ble.c` and `net.c` only compile.
+- The simulator and the tests use the same protocol, rendering, menu and web code as the firmware. `board.c`
+  (panel, touch, power), `ble.c` and `net.c` have no automatic tests: test them on the board.
+- The display keeps the passwords of the saved Wi-Fi networks in NVS without encryption. A person who can read the
+  flash can read them.
 
 ## Licence
 

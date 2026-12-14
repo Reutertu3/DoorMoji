@@ -90,9 +90,11 @@ static bool in_grace(void) {
 
 // While the menu is open, the content below it stops: no effect, animation or sequence step is drawn under the menu.
 // Closing locks Settings again (after the grace time): the next opening starts on the main page.
+static void fast(bool on);
+
 static void close_menu(void) {
     if (visible(page_settings) || visible(page_pass)) unlocked_at = lv_tick_get();
-    if (!lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(false), player_sleep(false);
+    if (!lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(false), player_sleep(false), fast(false);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
     show_page(page_main, "DoorMoji");
     memset(entered, 0, sizeof entered);
@@ -118,9 +120,18 @@ static void wake(void) {
 static void refresh_status(void) {
     char buf[320];
     plat->status(buf, sizeof buf);
-    lv_label_set_text(status, buf);
-    lv_label_set_text(bt_status, buf);
-    lv_label_set_text(info, buf);
+    // Each new text lays out the label again with the TrueType font: set only a changed text.
+    lv_obj_t *labels[] = {status, bt_status, info};
+    for (size_t i = 0; i < N(labels); i++)
+        if (strcmp(lv_label_get_text(labels[i]), buf)) lv_label_set_text(labels[i], buf);
+}
+
+// The content stops under the menu, so the menu can refresh and read the touch more often: the keys answer sooner.
+static void fast(bool on) {
+    lv_timer_t *refr = lv_display_get_refr_timer(NULL);
+    if (refr) lv_timer_set_period(refr, on ? DM_MENU_REFR_MS : LV_DEF_REFR_PERIOD);
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if (lv_indev_get_read_timer(i)) lv_timer_set_period(lv_indev_get_read_timer(i), on ? DM_MENU_REFR_MS : LV_DEF_REFR_PERIOD);
 }
 
 static void show_dots(void) {
@@ -786,6 +797,6 @@ void menu_allow_tap(bool on) { tap_allowed = on; }
 
 void menu_open(void) {
     refresh_status();
-    if (lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(true), player_sleep(true);
+    if (lv_obj_has_flag(panel, LV_OBJ_FLAG_HIDDEN)) content_sleep(true), player_sleep(true), fast(true);
     lv_obj_remove_flag(panel, LV_OBJ_FLAG_HIDDEN);
 }

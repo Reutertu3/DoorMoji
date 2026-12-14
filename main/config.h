@@ -39,6 +39,7 @@
 // --- Touch menu and screen -------------------------------------------------------------------------------------
 
 #define DM_LONG_PRESS_MS 1000   // hold time that opens the menu
+#define DM_MENU_REFR_MS 10      // refresh and touch period while the menu is open (the content period is 33 ms)
 // The defaults of the settings of the touch menu (Settings, Display and Security). 1: a short tap on the screen shows
 // the next quick status, without the phone. 0: a tap does nothing. A person at the door can also tap.
 #define DM_TAP_NEXT_STATUS 1
