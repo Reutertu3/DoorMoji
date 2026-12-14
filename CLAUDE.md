@@ -40,7 +40,7 @@ Technical English).
 ## Build and test
 
 ```sh
-. ~/esp-idf/esp-idf_v6.0.1/export.sh && idf.py build    # firmware
+source ~/.espressif/tools/activate_idf_v6.2-beta1.sh && idf.py build    # firmware (ESP-IDF 6.2-beta1, EIM)
 cmake -S sim -B sim/build && cmake --build sim/build -j  # simulator and tests
 sim/build/proto-test && sim/build/content-test          # parser, decoder and animation tests
 SDL_VIDEODRIVER=offscreen sim/build/doormoji-sim --shot /tmp/s.ppm &   # headless simulator

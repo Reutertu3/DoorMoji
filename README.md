@@ -182,12 +182,13 @@ to the latency of each cache line that the CPU reads from PSRAM and writes back 
 
 ## Build and flash
 
-You need ESP-IDF 6.0 or later.
+You need ESP-IDF 6.0 or later. The firmware is tested with 6.2-beta1, installed with EIM (ESP-IDF Installation
+Manager), so that the ESP-IDF extension of VS Code finds it.
 
 1. Load the ESP-IDF environment:
 
    ```sh
-   . ~/esp-idf/esp-idf_v6.0.1/export.sh
+   source ~/.espressif/tools/activate_idf_v6.2-beta1.sh
    ```
 
 2. Build the firmware:
