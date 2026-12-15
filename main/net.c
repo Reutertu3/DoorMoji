@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "menu.h"
 #include "proto.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -33,7 +34,9 @@ void net_set_name(const char *name) {
 static const char *TAG = "net";
 static SemaphoreHandle_t lock;  // the strings below: the event task writes, the menu reads
 static enum { OFF, CONNECTING, RETRY, UP } state;
-static bool started, auth_failed, scan_done = true;
+static bool started, auth_failed, joined, scan_done = true;
+static int reason;                    // of the last disconnection
+static int64_t tried_at, retry_at;   // ms: the start of the try, the next try
 static char ssid[33], ip[16], networks[MAX_NETWORKS * 34];
 static esp_timer_handle_t retry;
 static httpd_handle_t server;
@@ -152,12 +155,6 @@ static void start_server(void) {
 
 // --- Wi-Fi -----------------------------------------------------------------------------------------------------
 
-static void set_state(int s) {
-    xSemaphoreTake(lock, portMAX_DELAY);
-    state = s;
-    xSemaphoreGive(lock);
-}
-
 static int saved_count(void) {
     int n = 0;
     while (n < SAVED && saved[n].ssid[0]) n++;
@@ -213,7 +210,7 @@ static void try_network(const char *name, const char *password) {
     c.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     snprintf(ssid, sizeof ssid, "%s", name);
     snprintf(pass, sizeof pass, "%s", password);
-    state = CONNECTING;
+    state = CONNECTING, joined = false, tried_at = esp_timer_get_time() / 1000;
     ESP_LOGI(TAG, "connecting to %s (saved networks: %d)", name, saved_count());
     if (esp_wifi_set_config(WIFI_IF_STA, &c) != ESP_OK || esp_wifi_connect() != ESP_OK) state = RETRY;
 }
@@ -224,7 +221,8 @@ static void on_retry(void *arg) {
     int n = saved_count();
     if (state != RETRY) {
     } else if ((attempt < 0 && ++new_fails < NEW_TRIES) || (attempt >= 0 && n < 2) || n == 0) {
-        esp_wifi_connect();
+        state = CONNECTING, joined = false, tried_at = esp_timer_get_time() / 1000;
+        if (esp_wifi_connect() != ESP_OK) state = RETRY;
     } else {
         attempt = attempt < 0 ? 0 : (attempt + 1) % n;
         try_network(saved[attempt].ssid, saved[attempt].pass);
@@ -241,12 +239,20 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
         const wifi_event_sta_disconnected_t *d = data;
         if (state == OFF) return;
         int r = d->reason;
-        auth_failed = r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
-                      r == WIFI_REASON_HANDSHAKE_TIMEOUT || r == WIFI_REASON_AUTH_EXPIRE;
         ESP_LOGW(TAG, "disconnected, reason %d", r);
-        set_state(RETRY);
+        xSemaphoreTake(lock, portMAX_DELAY);
+        reason = r;
+        auth_failed = r == WIFI_REASON_AUTH_FAIL || r == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                      r == WIFI_REASON_HANDSHAKE_TIMEOUT || r == WIFI_REASON_AUTH_EXPIRE ||
+                      r == WIFI_REASON_MIC_FAILURE;
+        state = RETRY, retry_at = esp_timer_get_time() / 1000 + DM_WIFI_RETRY_S * 1000;
+        xSemaphoreGive(lock);
         esp_timer_stop(retry);
         esp_timer_start_once(retry, DM_WIFI_RETRY_S * 1000000LL);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        xSemaphoreTake(lock, portMAX_DELAY);
+        joined = true;
+        xSemaphoreGive(lock);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
         uint16_t n = MAX_NETWORKS;
         wifi_ap_record_t aps[MAX_NETWORKS];
@@ -370,14 +376,48 @@ void net_forget(void) {
     if (!more && started && esp_wifi_stop() == ESP_OK) started = false;
 }
 
-void net_status(char *buf, size_t cap) {
+static const char *reason_text(int r) {
+    if (auth_failed) return "The password is wrong.";
+    switch (r) {
+    case WIFI_REASON_NO_AP_FOUND: return "Network not found. Check the name and the distance.";
+    case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+    case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD: return "The security of the network does not agree. Check the password.";
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+    case WIFI_REASON_BEACON_TIMEOUT:
+    case WIFI_REASON_ASSOC_FAIL:
+    case WIFI_REASON_CONNECTION_FAIL: return "The signal is too weak.";
+    case WIFI_REASON_ASSOC_TOOMANY: return "The router has too many devices.";
+    default: return NULL;
+    }
+}
+
+int net_status(char *buf, size_t cap) {
     xSemaphoreTake(lock, portMAX_DELAY);
-    if (state == OFF) snprintf(buf, cap, "Not connected.\nChoose a network.");
-    else if (state == CONNECTING) snprintf(buf, cap, "Connecting to %s…", ssid);
-    else if (state == RETRY)
-        snprintf(buf, cap, "No connection to %s.\n%s", ssid, auth_failed ? "Check the password." : "Trying again.");
-    else snprintf(buf, cap, "Connected to %s.\n\nWeb page:\nhttp://%s\nhttp://%s.local", ssid, ip, DM_HOSTNAME);
+    int64_t now = esp_timer_get_time() / 1000;
+    int r = MENU_WIFI_BUSY;
+    char tries[24] = "";
+    if (attempt < 0) snprintf(tries, sizeof tries, "\nTry %d.", new_fails + 1);  // without saved networks: no end
+    if (state == OFF) {
+        snprintf(buf, cap, "Not connected.\nChoose a network.");
+        r = MENU_WIFI_OFF;
+    } else if (state == CONNECTING) {
+        snprintf(buf, cap, "Connecting to %s\n%s (%d s)%s", ssid,
+                 joined ? "Getting an IP address…" : "Looking for the network…", (int)((now - tried_at) / 1000), tries);
+    } else if (state == RETRY) {
+        const char *why = reason_text(reason);
+        char code[32];
+        if (!why) snprintf(code, sizeof code, "Error %d of Wi-Fi.", reason), why = code;
+        int wait = (int)((retry_at - now + 999) / 1000);
+        bool next = attempt < 0 && new_fails + 1 >= NEW_TRIES && saved_count();  // on_retry goes to the saved networks
+        snprintf(buf, cap, "No connection to %s.\n%s\n%s in %d s.", ssid, why,
+                 next ? "The saved networks" : "Next try", wait > 0 ? wait : 0);
+        r = MENU_WIFI_FAILED;
+    } else {
+        snprintf(buf, cap, "Connected to %s.\n\nWeb page:\nhttp://%s\nhttp://%s.local", ssid, ip, DM_HOSTNAME);
+        r = MENU_WIFI_UP;
+    }
     xSemaphoreGive(lock);
+    return r;
 }
 
 bool net_address(char *buf, size_t cap) {

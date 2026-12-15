@@ -13,5 +13,5 @@ bool net_networks(char *buf, size_t cap);  // the names of the last scan, one pe
 bool net_saved(const char *ssid);          // the password is saved (and did not fail now)
 void net_connect(const char *ssid, const char *password);  // password NULL: the saved password
 void net_forget(void);  // forgets the network in use; the next saved network, or Wi-Fi off
-void net_status(char *buf, size_t cap);    // state, and the address of the web page when connected
+int net_status(char *buf, size_t cap);     // menu_platform.wifi_status
 bool net_address(char *buf, size_t cap);   // "http://a.b.c.d" when connected

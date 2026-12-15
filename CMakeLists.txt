@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-set(PROJECT_VER "0.2.7")  # the firmware version on the Status page; CHANGELOG.md
+set(PROJECT_VER "0.2.8")  # the firmware version on the Status page; CHANGELOG.md
 if(SDKCONFIG_DEFAULTS MATCHES "psram120")
     string(APPEND PROJECT_VER "-120mhz_ex")
 endif()

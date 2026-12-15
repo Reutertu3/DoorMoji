@@ -58,7 +58,7 @@ static dm_pin_guard guard;
 static pin_mode mode;
 static char entered[DM_PIN_MAX + 1], new_pin[DM_PIN_MAX + 1];
 static char networks[MAX_NETWORKS][33], ssid[33];
-static bool scanning;
+static bool scanning, naming;  // naming: the keyboard takes the name of a hidden network
 
 static lv_obj_t *text(lv_obj_t *parent, const char *s, lv_font_t *f, uint32_t color, int width);
 
@@ -170,39 +170,51 @@ static void open_settings(int tab, const char *message) {
 }
 
 static void on_network(lv_event_t *e);
+static void on_hidden(lv_event_t *e);
 
-// The names of the last scan as buttons. A saved network (with a check mark) connects without the password.
+static lv_obj_t *list_button(const char *label, uint32_t color, lv_event_cb_t cb, int n) {
+    lv_obj_t *b = lv_button_create(wifi_list);
+    lv_obj_set_size(b, LV_PCT(100), 56);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_RAISED), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_PRESSED), LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, label);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_obj_set_style_text_font(l, small, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(uintptr_t)n);
+    return b;
+}
+
+// The names of the last scan as buttons. A saved network (with a check mark) connects without the password. A
+// hidden network sends no name: the last button asks for it.
 static void fill_networks(const char *names) {
     lv_obj_clean(wifi_list);
     int n = 0;
     for (const char *p = names; *p && n < MAX_NETWORKS; n++) {
         size_t len = strcspn(p, "\n");
         snprintf(networks[n], sizeof networks[n], "%.*s", (int)(len < 32 ? len : 32), p);
-        lv_obj_t *b = lv_button_create(wifi_list);
-        lv_obj_set_size(b, LV_PCT(100), 56);
-        lv_obj_set_style_bg_color(b, lv_color_hex(C_RAISED), 0);
-        lv_obj_set_style_bg_color(b, lv_color_hex(C_PRESSED), LV_STATE_PRESSED);
-        lv_obj_set_style_shadow_width(b, 0, 0);
-        lv_obj_t *l = lv_label_create(b);
-        if (plat->wifi_saved(networks[n])) lv_label_set_text_fmt(l, "%s  " LV_SYMBOL_OK, networks[n]);
-        else lv_label_set_text(l, networks[n]);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(l, LV_PCT(100));
-        lv_obj_set_style_text_font(l, small, 0);
-        lv_obj_set_style_text_color(l, lv_color_hex(C_TEXT), 0);
-        lv_obj_center(l);
-        lv_obj_add_event_cb(b, on_network, LV_EVENT_CLICKED, (void *)(uintptr_t)n);
+        char label[48];
+        snprintf(label, sizeof label, "%s%s", networks[n], plat->wifi_saved(networks[n]) ? "  " LV_SYMBOL_OK : "");
+        list_button(label, C_TEXT, on_network, n);
         p += len;
         if (*p) p++;
     }
     if (!n) text(wifi_list, "No network found. Search again.", small, C_MUTED, 0);
+    list_button("Hidden network…", C_MUTED, on_hidden, 0);
 }
 
 static void refresh_wifi(void) {
+    static const uint32_t colors[] = {[MENU_WIFI_OFF] = C_MUTED, [MENU_WIFI_BUSY] = C_COMMAND,
+                                      [MENU_WIFI_FAILED] = C_CAUTION, [MENU_WIFI_UP] = C_ENGAGED};
     char buf[200];
-    plat->wifi_status(buf, sizeof buf);
-    lv_label_set_text(wifi_status, buf);
-    if (!strncmp(buf, "Not connected", 13)) lv_obj_add_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
+    int st = plat->wifi_status(buf, sizeof buf);
+    if (strcmp(lv_label_get_text(wifi_status), buf)) lv_label_set_text(wifi_status, buf);
+    lv_obj_set_style_text_color(wifi_status, lv_color_hex(colors[st >= 0 && st < (int)N(colors) ? st : 0]), 0);
+    if (st == MENU_WIFI_OFF) lv_obj_add_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(wifi_forget, LV_OBJ_FLAG_HIDDEN);
     if (!scanning) return;
     char names[MAX_NETWORKS * 34];
@@ -260,6 +272,7 @@ static void on_top(lv_event_t *e) {
     (void)e;
     if (visible(page_pass)) {  // no password: back to the networks
         lv_textarea_set_text(pass_area, "");
+        naming = false;
         open_settings(TAB_WIFI, NULL);
     } else if (visible(page_settings)) unlocked_at = lv_tick_get(), show_page(page_main, "DoorMoji");
     else if (in_grace()) open_settings(TAB_KEEP, NULL);
@@ -407,26 +420,49 @@ static void on_wifi_forget(lv_event_t *e) {
     refresh_wifi();
 }
 
-static void on_network(lv_event_t *e) {
-    unsigned i = (unsigned)(uintptr_t)lv_event_get_user_data(e);
-    memcpy(ssid, networks[i], sizeof ssid);
-    if (plat->wifi_saved(ssid)) {
-        plat->wifi_connect(ssid, NULL);
-        refresh_wifi();
-        return;
-    }
+// The keyboard page asks for the password of ssid, or (naming) for the name of a hidden network.
+static void ask(bool name) {
+    naming = name;
     lv_textarea_set_text(pass_area, "");
+    lv_textarea_set_password_mode(pass_area, !name);
+    lv_textarea_set_max_length(pass_area, name ? 32 : 63);
+    lv_textarea_set_placeholder_text(pass_area, name ? "Network name" : "Password (empty: open network)");
     char heading[64];
-    snprintf(heading, sizeof heading, "Password: %s", ssid);
+    if (name) snprintf(heading, sizeof heading, "Name of the hidden network");
+    else snprintf(heading, sizeof heading, "Password: %s", ssid);
     show_page(page_pass, heading);
 }
 
-// The OK key of the keyboard connects, its close key goes back.
+// A saved network connects without the password.
+static void choose(const char *name) {
+    snprintf(ssid, sizeof ssid, "%s", name);
+    naming = false;
+    if (plat->wifi_saved(ssid)) {
+        plat->wifi_connect(ssid, NULL);
+        open_settings(TAB_WIFI, NULL);
+    } else ask(false);
+}
+
+static void on_network(lv_event_t *e) {
+    unsigned i = (unsigned)(uintptr_t)lv_event_get_user_data(e);
+    if (i < MAX_NETWORKS) choose(networks[i]);
+}
+
+static void on_hidden(lv_event_t *e) {
+    (void)e;
+    ask(true);
+}
+
+// The OK key of the keyboard: the name, then the password connects. The close key goes back.
 static void on_keyboard(lv_event_t *e) {
-    if (lv_event_get_code(e) == LV_EVENT_READY) {
-        plat->wifi_connect(ssid, lv_textarea_get_text(pass_area));
-        lv_textarea_set_text(pass_area, "");
+    const char *t = lv_textarea_get_text(pass_area);
+    if (lv_event_get_code(e) == LV_EVENT_READY && naming) {
+        if (t[0]) choose(t);  // choose copies t before the text area changes
+        return;
     }
+    if (lv_event_get_code(e) == LV_EVENT_READY) plat->wifi_connect(ssid, t);
+    lv_textarea_set_text(pass_area, "");
+    naming = false;
     open_settings(TAB_WIFI, NULL);
 }
 

@@ -2,6 +2,15 @@
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0.2.8 (2026-12-15)
+
+### Added
+
+- **Hidden Wi-Fi networks.** Settings → Wi-Fi → **Hidden network…**: type the name, then the password.
+- **Better Wi-Fi status.** During the connection, the Wi-Fi tab shows the stage (the display looks for the network,
+  then gets an IP address), the time and the try. After a failure, it shows the reason (wrong password, network not
+  found, weak signal, security does not agree) and the time to the next try. The colour of the text shows the state.
+
 ## 0.2.7 (2026-12-14)
 
 ### Changed

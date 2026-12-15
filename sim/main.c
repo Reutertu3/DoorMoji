@@ -198,8 +198,8 @@ static menu_settings settings_load(void) {
     return s;
 }
 
-// Wi-Fi: a fixed list of networks; a scan takes 1.5 s, a connection 2 s. A password of 8 or more characters
-// connects; the networks with a connection are saved (in memory) as on the display.
+// Wi-Fi: a fixed list of networks and the hidden network "Attic"; a scan takes 1.5 s, a connection 2 s. A password
+// of 8 or more characters connects; the networks with a connection are saved (in memory) as on the display.
 static uint32_t scan_at, connect_at;
 static char wifi_ssid[33], wifi_pass[65], saved[5][33 + 65];
 static enum { WIFI_OFF, WIFI_CONNECTING, WIFI_FAILED, WIFI_UP } wifi;
@@ -224,7 +224,7 @@ static void wifi_connect(const char *ssid, const char *password) {
     const char *s = saved_entry(ssid);
     snprintf(wifi_ssid, sizeof wifi_ssid, "%s", ssid);
     snprintf(wifi_pass, sizeof wifi_pass, "%s", password ? password : s ? s + 33 : "");
-    wifi = strlen(wifi_pass) >= 8 ? WIFI_CONNECTING : WIFI_FAILED;
+    wifi = WIFI_CONNECTING;
     connect_at = lv_tick_get();
 }
 
@@ -234,17 +234,27 @@ static void wifi_forget(void) {
     wifi = WIFI_OFF;
 }
 
-static void wifi_status(char *buf, size_t cap) {
-    if (wifi == WIFI_CONNECTING && lv_tick_elaps(connect_at) > 2000) {
+static int wifi_status(char *buf, size_t cap) {
+    char line[36];
+    snprintf(line, sizeof line, "\n%s\n", wifi_ssid);
+    bool found = strstr("\nHome\nHome 5G\nNeighbour\nCafé free Wi-Fi\nAttic\n", line);
+    uint32_t t = lv_tick_elaps(connect_at);
+    if (wifi == WIFI_CONNECTING && t > 1000 && (!found || strlen(wifi_pass) < 8)) wifi = WIFI_FAILED;
+    if (wifi == WIFI_CONNECTING && t > 2000) {
         wifi = WIFI_UP;
         char *s = saved_entry(wifi_ssid);
         for (int i = 0; !s && i < 5; i++) s = saved[i][0] ? NULL : saved[i];
         if (s) snprintf(s, 33, "%s", wifi_ssid), snprintf(s + 33, 65, "%s", wifi_pass);
     }
     if (wifi == WIFI_OFF) snprintf(buf, cap, "Not connected.\nChoose a network.");
-    else if (wifi == WIFI_FAILED) snprintf(buf, cap, "No connection to %s.\nCheck the password.", wifi_ssid);
-    else if (wifi == WIFI_CONNECTING) snprintf(buf, cap, "Connecting to %s…", wifi_ssid);
+    else if (wifi == WIFI_FAILED)
+        snprintf(buf, cap, "No connection to %s.\n%s", wifi_ssid,
+                 found ? "The password is wrong." : "Network not found. Check the name and the distance.");
+    else if (wifi == WIFI_CONNECTING)
+        snprintf(buf, cap, "Connecting to %s\n%s (%u s)\nTry 1.", wifi_ssid,
+                 t > 1000 ? "Getting an IP address…" : "Looking for the network…", (unsigned)(t / 1000));
     else snprintf(buf, cap, "Connected to %s.\n\nWeb page:\nhttp://127.0.0.1:%d", wifi_ssid, web_port);
+    return wifi == WIFI_OFF ? MENU_WIFI_OFF : wifi == WIFI_FAILED ? MENU_WIFI_FAILED : wifi == WIFI_UP ? MENU_WIFI_UP : MENU_WIFI_BUSY;
 }
 
 // A message from the phone or the web page. Returns a DM_ status.

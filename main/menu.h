@@ -19,6 +19,8 @@ typedef struct {
     dm_calib calib;      // the colours of the panel (Settings, Colour)
 } menu_settings;
 
+enum { MENU_WIFI_OFF, MENU_WIFI_BUSY, MENU_WIFI_FAILED, MENU_WIFI_UP };
+
 typedef struct {
     void (*backlight)(uint8_t level);
     void (*save)(const menu_settings *s);
@@ -36,7 +38,8 @@ typedef struct {
     bool (*wifi_saved)(const char *ssid);
     void (*wifi_connect)(const char *ssid, const char *password);
     void (*wifi_forget)(void);
-    void (*wifi_status)(char *buf, size_t cap);  // the state, and the address of the web page when connected
+    // The state as text (the stage, the reason of a failure, the address of the web page). Returns a MENU_WIFI_.
+    int (*wifi_status)(char *buf, size_t cap);
     void (*calibrate)(const dm_calib *c);        // the colours of the panel; the menu then draws all again
 } menu_platform;
 

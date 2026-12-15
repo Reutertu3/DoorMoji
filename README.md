@@ -109,7 +109,7 @@ The Settings page is behind a PIN of 4 to 8 digits. **Back** goes one page back.
 | :--- | :--- |
 | **Display** | The tap function. The time until the menu closes. |
 | **Colour** | Saturation, contrast, gamma and the RGB gain. **Reset** sets all values to 100 %. |
-| **Wi-Fi** | Search networks, connect, forget a network. |
+| **Wi-Fi** | Search networks, connect (also to a hidden network), forget a network. |
 | **Bluetooth** | **Allow a new phone (120 s)**. **Forget all phones** (push two times). |
 | **Security** | **Change PIN**. The time until the PIN is necessary again. |
 | **Info** | The status, as in the menu. |
@@ -133,10 +133,12 @@ The name shows in the Bluetooth list and in mDNS.
 ## Wi-Fi and web page
 
 1. Open **Settings** → **Wi-Fi**.
-2. Select your network.
-3. Type the password and push the check key.
-4. Open the address that the display shows (`http://<IP address>` or `http://doormoji.local`).
-5. Log in with the PIN.
+2. Select your network. For a hidden network, push **Hidden network…** and type its name.
+3. Type the password and push the check key. For an open network, push the check key with no password.
+4. Wait for the green text. The orange text shows the stage of the connection. The yellow text shows the reason
+   for a failure, for example a wrong password or a network that the display cannot find.
+5. Open the address that the display shows (`http://<IP address>` or `http://doormoji.local`).
+6. Log in with the PIN.
 
 The web page shows the quick statuses, text and images. **Open DoorMoji Studio** opens the full app in the browser.
 
