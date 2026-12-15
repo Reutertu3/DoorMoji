@@ -8,6 +8,7 @@ Send text, pixel art, images, GIFs and live effects from your phone or your brow
 
 [![Release](https://img.shields.io/github/v/release/Reutertu3/DoorMoji)](https://github.com/Reutertu3/DoorMoji/releases)
 [![Firmware](https://github.com/Reutertu3/DoorMoji/actions/workflows/firmware.yml/badge.svg)](https://github.com/Reutertu3/DoorMoji/actions/workflows/firmware.yml)
+[![Web flasher](https://img.shields.io/badge/web%20flasher-install-f29c72?logo=googlechrome&logoColor=white)](https://reutertu3.github.io/DoorMoji/)
 [![Licence](https://img.shields.io/badge/licence-Apache%202.0-blue)](LICENSE)
 
 [![DoorMoji: the display and DoorMoji Studio](docs/reel.webp)](https://github.com/Reutertu3/DoorMoji/releases/download/v0.2.0/doormoji-reel.mp4)
@@ -67,9 +68,12 @@ The display keeps all content and settings after a power cycle.
 ## Get started
 
 1. Get a **Guition JC8048W550** board. See [Hardware](#hardware).
-2. Download `doormoji-vX.Y.Z.zip` from the [releases](https://github.com/Reutertu3/DoorMoji/releases).
-   `doormoji-vX.Y.Z-120mhz_ex.zip` is an experimental, faster build: see "Build".
-3. Flash the firmware over USB. The zip file has the instructions.
+2. Connect the board to the computer with a USB cable. Open the [web flasher](https://reutertu3.github.io/DoorMoji/)
+   in Chrome or Edge and click **Install**. For the first installation, select **Erase device**. For an update,
+   do not erase: the settings, the content and the paired phones stay.
+   Without Chrome or Edge: download `doormoji-vX.Y.Z.zip` from the
+   [releases](https://github.com/Reutertu3/DoorMoji/releases). The release notes have the `esptool` commands.
+3. Use the normal build. The `-120mhz_ex` build is experimental and faster: see "Build".
 4. Install [DoorMoji Studio](https://github.com/Reutertu3/DoorMoji_Studio/releases) on your Android phone.
 5. In the app, push **Connect**.
 6. Type the 6-digit code from the display on the phone.
@@ -275,6 +279,7 @@ DOORMOJI_SIM=127.0.0.1:7777 cargo test --test simulator -- --nocapture
 | `main/pin.c` | The PIN and the lock |
 | `main/web.c`, `main/web/` | The web page and its API |
 | `sim/` | The simulator and the tests |
+| `flasher/` | The web flasher. `.github/workflows/pages.yml` publishes it on GitHub Pages with the latest release. |
 | `tools/reel/` | Makes the reel |
 
 </details>

@@ -1,0 +1,71 @@
+# Publishes the web flasher (flasher/index.html) on GitHub Pages with the two builds of the latest release.
+# GitHub sends release files without CORS headers. Thus the browser cannot read them from the release, and this
+# workflow copies them to the Pages site.
+#
+# The manifest has the parts of flash_args, not doormoji-full.bin: the full file also writes the partitions
+# "content" and "sequence", so an update without erase would delete the content of the user.
+# Runs after each successful run of the workflow Firmware (also after a release), or by hand.
+name: Pages
+
+on:
+  workflow_run:
+    workflows: [Firmware]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          gh release download "$tag" --pattern '*.zip' --dir zips
+          mkdir site
+          cp flasher/index.html site/
+          for dir in normal psram120; do
+            if [ "$dir" = normal ]; then name="doormoji-$tag"; title="DoorMoji";
+            else name="doormoji-$tag-120mhz_ex"; title="DoorMoji -120mhz_ex"; fi
+            unzip -q "zips/$name.zip" -d zips
+            mkdir "site/$dir"
+            parts=""
+            # flash_args: line 1 has the options, then one "offset file" per line.
+            while read -r offset file; do
+              cp "zips/$name/$file" "site/$dir/"
+              parts="$parts${parts:+, }{ \"path\": \"$(basename "$file")\", \"offset\": $((offset)) }"
+            done < <(tail -n +2 "zips/$name/flash_args")
+            cat > "site/$dir/manifest.json" <<EOF
+          {
+            "name": "$title",
+            "version": "${tag#v}",
+            "new_install_prompt_erase": true,
+            "builds": [ { "chipFamily": "ESP32-S3", "parts": [ $parts ] } ]
+          }
+          EOF
+            python3 -m json.tool "site/$dir/manifest.json"
+          done
+          find site -type f -exec ls -l {} +
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
